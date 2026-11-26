@@ -48,12 +48,68 @@ struct Active {
     id: String,
     cancel: ScanCancellation,
 }
+/// Atualização já baixada e verificada, instalada ao fechar o app ou quando o usuário pedir.
+struct PendingUpdate {
+    update: tauri_plugin_updater::Update,
+    bytes: Vec<u8>,
+}
 struct AppState {
     db: PathBuf,
     active: Mutex<Option<Active>>,
     mutations: tokio::sync::Mutex<()>,
     source_target: Mutex<Option<(String, PathBuf)>>,
     exit_after_cancel: AtomicBool,
+    update: Mutex<Option<PendingUpdate>>,
+}
+
+impl AppState {
+    fn job_active(&self) -> bool {
+        self.active
+            .lock()
+            .map(|active| active.is_some())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().is_some())
+    }
+}
+
+/// Slot da execução em andamento. Libera o slot mesmo se o worker entrar em pânico
+/// (senão novas análises seriam recusadas e o encerramento ficaria bloqueado para sempre)
+/// e conclui o encerramento pedido enquanto a execução rodava.
+pub(crate) struct ActiveSlot {
+    app: tauri::AppHandle,
+    released: bool,
+}
+impl ActiveSlot {
+    pub(crate) fn new(app: tauri::AppHandle) -> Self {
+        Self {
+            app,
+            released: false,
+        }
+    }
+    /// Libera antes do evento final, para uma nova análise poder começar na tela de conclusão.
+    pub(crate) fn release(&mut self) {
+        let state = self.app.state::<AppState>();
+        let mut active = state
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *active = None;
+        self.released = true;
+    }
+}
+impl Drop for ActiveSlot {
+    fn drop(&mut self) {
+        if !self.released {
+            self.release();
+        }
+        if self
+            .app
+            .state::<AppState>()
+            .exit_after_cancel
+            .load(Ordering::Acquire)
+        {
+            self.app.exit(0);
+        }
+    }
 }
 
 #[tauri::command]
@@ -144,19 +200,28 @@ async fn start_scan(
     }
     let db = state.db.clone();
     tauri::async_runtime::spawn(async move {
+        let mut slot = ActiveSlot::new(app.clone());
         let _ = app.emit("scan-progress", &scan);
-        let scan = scanner_http::run(scan, cancel, |progress| {
-            if progress.status == ScanStatus::Running {
-                let _ = app.emit("scan-progress", progress);
-            }
-        })
-        .await;
+        let fallback = scan.clone();
+        let progress_app = app.clone();
+        // Tarefa separada: um pânico no motor vira falha registrada, não um app travado.
+        let worker = tauri::async_runtime::spawn(async move {
+            scanner_http::run(scan, cancel, move |progress| {
+                if progress.status == ScanStatus::Running {
+                    let _ = progress_app.emit("scan-progress", progress);
+                }
+            })
+            .await
+        });
+        let scan = worker.await.unwrap_or_else(|_| {
+            let mut scan = fallback;
+            scan.mark_crashed();
+            scan
+        });
         let save_scan = scan.clone();
         let saved = with_store(db, move |s| s.save_scan(&save_scan)).await;
         // Unlock before final event so a new scan can start from the completion view.
-        if let Ok(mut active) = app.state::<AppState>().active.lock() {
-            *active = None;
-        }
+        slot.release();
         if let Err(error) = saved {
             let _ = app.emit(
                 "storage-error",
@@ -164,13 +229,6 @@ async fn start_scan(
             );
         }
         let _ = app.emit("scan-finished", &scan);
-        if app
-            .state::<AppState>()
-            .exit_after_cancel
-            .load(Ordering::Acquire)
-        {
-            app.exit(0);
-        }
     });
     Ok(id)
 }
@@ -280,6 +338,120 @@ async fn export_scan(
     .map_err(|_| "Falha ao exportar relatório.".to_string())?
 }
 
+/// Versão já baixada e pronta para instalar (a interface pode montar depois do evento).
+#[tauri::command]
+fn update_status(state: State<'_, AppState>) -> Option<String> {
+    state
+        .update
+        .lock()
+        .ok()
+        .and_then(|pending| pending.as_ref().map(|p| p.update.version.clone()))
+}
+
+/// Instala a atualização baixada e reinicia. Nunca interrompe uma análise em andamento.
+#[tauri::command]
+fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state.job_active() {
+        return Err("Aguarde a análise terminar para atualizar.".into());
+    }
+    let pending = state
+        .update
+        .lock()
+        .map_err(|_| "Falha no controle de atualização.")?
+        .take()
+        .ok_or("Nenhuma atualização pronta para instalar.")?;
+    // No Windows o instalador assume e o processo encerra aqui mesmo.
+    pending
+        .update
+        .install(&pending.bytes)
+        .map_err(|_| "Não foi possível instalar a atualização. Tente novamente mais tarde.")?;
+    app.restart();
+}
+
+/// Verifica as releases assinadas e baixa em segundo plano. A instalação fica para o
+/// fechamento do app (ou para o botão na barra de status), nunca no meio do trabalho.
+#[cfg(not(debug_assertions))]
+async fn prepare_update(app: tauri::AppHandle) {
+    use tauri_plugin_updater::UpdaterExt;
+    let Ok(updater) = app.updater() else {
+        return;
+    };
+    // Sem rede ou sem release nova: silencioso, tenta de novo na próxima abertura.
+    let Ok(Some(update)) = updater.check().await else {
+        return;
+    };
+    let Ok(bytes) = update.download(|_, _| {}, || {}).await else {
+        return;
+    };
+    let version = update.version.clone();
+    if let Ok(mut pending) = app.state::<AppState>().update.lock() {
+        *pending = Some(PendingUpdate { update, bytes });
+    }
+    let _ = app.emit("update-ready", version);
+}
+
+/// Instala a atualização pendente ao fechar, sem reabrir o app.
+fn install_pending_update_on_exit(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    if state.job_active() {
+        return;
+    }
+    let pending = state.update.lock().ok().and_then(|mut p| p.take());
+    if let Some(pending) = pending {
+        let _ = pending
+            .update
+            .restart_after_install(false)
+            .install(&pending.bytes);
+    }
+}
+
+/// Prepara a pasta de dados e o banco local (migrations e execuções interrompidas).
+fn open_store<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
+    let data = if let Some(directory) = std::env::var_os("QYPHER_PREVIEW_DATA_DIR") {
+        let path = PathBuf::from(directory);
+        if !path.is_absolute() {
+            return Err("O perfil de prévia precisa de um caminho absoluto.".into());
+        }
+        path
+    } else {
+        app.path().app_data_dir().map_err(|e| e.to_string())?
+    };
+    #[cfg(not(debug_assertions))]
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&data).map_err(|error| {
+        format!(
+            "Não foi possível criar a pasta de dados: {error}\n\nPasta: {}",
+            data.display()
+        )
+    })?;
+    let db = data.join("qypher.db");
+    Store::open(&db)
+        .and_then(|s| s.interrupt_abandoned())
+        .map_err(|error| {
+            format!(
+                "Não foi possível abrir o banco local: {error}\n\nArquivo: {}",
+                db.display()
+            )
+        })?;
+    Ok(db)
+}
+
+/// Falha antes da janela existir: sem console em release, então avisa por diálogo nativo.
+fn report_startup_failure(error: &str) {
+    let detail = error
+        .strip_prefix("error encountered during setup hook: ")
+        .unwrap_or(error);
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Qypher não conseguiu iniciar")
+        .set_description(format!(
+            "{detail}\n\nSe o problema continuar, feche outras instâncias do Qypher. Seus dados não foram apagados."
+        ))
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
 pub fn run() {
     startup("runtime_build");
     if let Some(url) = native_host::scan_url_from_args(&std::env::args().collect::<Vec<_>>()) {
@@ -309,49 +481,26 @@ pub fn run() {
         })
         .setup(|app| {
             startup("setup_entered");
-            #[cfg(debug_assertions)]
-            let data = if let Some(directory) = std::env::var_os("QYPHER_PREVIEW_DATA_DIR") {
-                let path = PathBuf::from(directory);
-                if !path.is_absolute() {
-                    return Err(std::io::Error::other(
-                        "O perfil de prévia precisa de um caminho absoluto.",
-                    )
-                    .into());
+            // Um erro devolvido aqui vira pânico dentro do Tauri, sem console em release:
+            // avisa por diálogo nativo e encerra com código de erro.
+            let db = match open_store(app) {
+                Ok(db) => db,
+                Err(error) => {
+                    report_startup_failure(&error);
+                    std::process::exit(1);
                 }
-                path
-            } else {
-                app.path().app_data_dir()?
             };
-            #[cfg(not(debug_assertions))]
-            let data = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&data)?;
-            let db = data.join("qypher.db");
-            Store::open(&db)
-                .and_then(|s| s.interrupt_abandoned())
-                .map_err(std::io::Error::other)?;
             app.manage(AppState {
                 db,
                 active: Mutex::new(None),
                 mutations: tokio::sync::Mutex::new(()),
                 source_target: Mutex::new(None),
                 exit_after_cancel: AtomicBool::new(false),
+                update: Mutex::new(None),
             });
             startup("store_ready");
-            // Atualização automática: verifica as releases assinadas e instala em segundo plano.
             #[cfg(not(debug_assertions))]
-            {
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    use tauri_plugin_updater::UpdaterExt;
-                    if let Ok(updater) = handle.updater() {
-                        if let Ok(Some(update)) = updater.check().await {
-                            if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
-                                handle.restart();
-                            }
-                        }
-                    }
-                });
-            }
+            tauri::async_runtime::spawn(prepare_update(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -380,24 +529,60 @@ pub fn run() {
             lab_commands::start_lab,
             lab_commands::lab_history,
             lab_commands::delete_lab,
-            lab_commands::export_lab
+            lab_commands::export_lab,
+            update_status,
+            install_update
         ])
-        .build(tauri::generate_context!())
-        .expect("Não foi possível iniciar Qypher");
+        .on_window_event(|window, event| {
+            // Fechar no meio de uma execução: esconde a janela, cancela e sai quando o worker
+            // terminar (o slot encerra o app). Destruir a janela antes deixaria um processo
+            // sem janela segurando a instância única.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                let active = state
+                    .active
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(a) = active.as_ref() {
+                    api.prevent_close();
+                    state.exit_after_cancel.store(true, Ordering::Release);
+                    a.cancel.cancel();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            report_startup_failure(&error.to_string());
+            std::process::exit(1);
+        }
+    };
     startup("runtime_built");
     app.run(|app, event| {
         if let tauri::RunEvent::Ready = event {
             startup("event_loop_ready");
         }
-        if let tauri::RunEvent::ExitRequested { api, .. } = event {
-            if let Ok(active) = app.state::<AppState>().active.lock() {
-                if let Some(a) = active.as_ref() {
-                    api.prevent_exit();
-                    app.state::<AppState>()
-                        .exit_after_cancel
-                        .store(true, Ordering::Release);
-                    a.cancel.cancel();
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            let state = app.state::<AppState>();
+            let cancelling = {
+                let active = state
+                    .active
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match active.as_ref() {
+                    Some(a) => {
+                        api.prevent_exit();
+                        state.exit_after_cancel.store(true, Ordering::Release);
+                        a.cancel.cancel();
+                        true
+                    }
+                    None => false,
                 }
+            };
+            if !cancelling && code != Some(tauri::RESTART_EXIT_CODE) {
+                install_pending_update_on_exit(app);
             }
         }
     });

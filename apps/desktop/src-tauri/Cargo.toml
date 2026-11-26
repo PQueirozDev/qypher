@@ -31,6 +31,8 @@ uuid.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 dirs = "7"
+# Diálogo nativo quando o app falha antes de existir janela (mesma versão do tauri-plugin-dialog).
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"

@@ -1,6 +1,7 @@
-import { Command, TerminalSquare } from 'lucide-react';
+import { Command, Download, TerminalSquare } from 'lucide-react';
 import { native } from '../api';
 import { APP_VERSION } from '../startup';
+import { useUpdate } from '../useUpdate';
 import type { Workspace } from '../useWorkspace';
 
 // Barra de status global do workspace (parte do Workspace 2.0).
@@ -19,6 +20,12 @@ export function StatusBar({
 }) {
   const engineOn = native && w.ready;
   const active = w.active;
+  const update = useUpdate();
+  const updateHint = update.error
+    ? update.error
+    : w.busy
+      ? 'Versão nova baixada. Disponível quando a execução terminar.'
+      : 'Versão nova baixada. Será instalada ao fechar o Qypher, ou clique para reiniciar agora.';
   const label = w.busy ? 'executando' : engineOn ? 'motor conectado' : 'motor desconectado';
   return (
     <footer className="statusbar" aria-label="Barra de status">
@@ -47,7 +54,22 @@ export function StatusBar({
       >
         <TerminalSquare size={12} /> Ctrl+J
       </button>
-      <span className="sb-seg sb-ver">v{APP_VERSION}</span>
+      {update.version ? (
+        <button
+          className="sb-btn sb-update"
+          onClick={() => void update.install()}
+          disabled={w.busy || update.installing}
+          title={updateHint}
+          aria-label={`Atualizar o Qypher para a versão ${update.version}. ${updateHint}`}
+        >
+          <Download size={12} aria-hidden="true" />v{APP_VERSION} → v{update.version}
+          <span className="sb-update-action">
+            {update.installing ? 'instalando…' : '[reiniciar]'}
+          </span>
+        </button>
+      ) : (
+        <span className="sb-seg sb-ver">v{APP_VERSION}</span>
+      )}
     </footer>
   );
 }

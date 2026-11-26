@@ -236,6 +236,20 @@ impl LabRun {
     fn log(&mut self, event: &str, message: &str, level: LogLevel) {
         self.logs.push(LogEntry::new(event, message, level));
     }
+    /// Encerra o cenário após uma falha interna do worker, com veredito inconclusivo.
+    pub fn mark_crashed(&mut self) {
+        self.status = ScanStatus::Failed;
+        self.verdict = LabVerdict::Inconclusive;
+        self.finished_at = Some(chrono::Utc::now().to_rfc3339());
+        let message = "Falha interna no Lab; a execução foi interrompida. Resultado inconclusivo.";
+        self.reason = message.into();
+        self.error = Some(message.into());
+        self.log(
+            "lab.crashed",
+            "Falha interna no worker; nenhuma conclusão pode ser inferida.",
+            LogLevel::Error,
+        );
+    }
 }
 
 pub async fn run(

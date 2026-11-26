@@ -172,17 +172,21 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let mut scans = vec![];
         for row in rows {
-            scans.push(
-                serde_json::from_str(&row.map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?,
-            );
+            // Um registro ilegível (versão antiga ou arquivo danificado) não pode esconder o
+            // restante do histórico nem impedir o app de abrir.
+            if let Ok(scan) = serde_json::from_str(&row.map_err(|e| e.to_string())?) {
+                scans.push(scan);
+            }
         }
         Ok(Snapshot { projects, scans })
     }
     pub fn interrupt_abandoned(&self) -> Result<()> {
-        // Startup only: never call this while a worker is active.
+        // Startup only: never call this while a worker is active. Registros ilegíveis são
+        // ignorados aqui: falhar impediria o app de abrir.
         for id in self.running_ids("scans")? {
-            let mut scan = self.scan(&id)?;
+            let Ok(mut scan) = self.scan(&id) else {
+                continue;
+            };
             if scan.status == ScanStatus::Running {
                 scan.status = ScanStatus::Interrupted;
                 scan.finished_at = Some(Utc::now().to_rfc3339());
@@ -193,7 +197,9 @@ impl Store {
             }
         }
         for id in self.running_ids("source_scans")? {
-            let mut scan = self.source(&id)?;
+            let Ok(mut scan) = self.source(&id) else {
+                continue;
+            };
             if scan.status == ScanStatus::Running {
                 scan.status = ScanStatus::Interrupted;
                 scan.finished_at = Some(Utc::now().to_rfc3339());
@@ -203,7 +209,9 @@ impl Store {
             }
         }
         for id in self.running_ids("lab_runs")? {
-            let mut run = self.lab(&id)?;
+            let Ok(mut run) = self.lab(&id) else {
+                continue;
+            };
             run.status = ScanStatus::Interrupted;
             run.finished_at = Some(Utc::now().to_rfc3339());
             run.verdict = scanner_http::lab::LabVerdict::Inconclusive;
@@ -228,10 +236,9 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let mut out = vec![];
         for row in rows {
-            out.push(
-                serde_json::from_str(&row.map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?,
-            );
+            if let Ok(scan) = serde_json::from_str(&row.map_err(|e| e.to_string())?) {
+                out.push(scan);
+            }
         }
         Ok(out)
     }
@@ -257,7 +264,8 @@ impl Store {
         let mut query = self
             .0
             .prepare(&format!(
-                "SELECT id FROM {table} WHERE json_extract(data,'$.status')='running'"
+                // CASE garante que json_extract não roda em JSON malformado (que abortaria a consulta).
+                "SELECT id FROM {table} WHERE CASE WHEN json_valid(data) THEN json_extract(data,'$.status') END = 'running'"
             ))
             .map_err(|e| e.to_string())?;
         let rows = query
@@ -322,11 +330,13 @@ impl Store {
         let rows = query
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| e.to_string())?;
-        rows.map(|row| {
-            serde_json::from_str(&row.map_err(|e| e.to_string())?)
-                .map_err(|_| "Registro de laboratório inválido.".to_string())
-        })
-        .collect()
+        let mut out = vec![];
+        for row in rows {
+            if let Ok(run) = serde_json::from_str(&row.map_err(|e| e.to_string())?) {
+                out.push(run);
+            }
+        }
+        Ok(out)
     }
     pub fn delete_lab(&self, id: &str) -> Result<()> {
         self.0
@@ -403,6 +413,38 @@ mod tests {
         s.delete_project(&p.id).unwrap();
         assert!(s.snapshot().unwrap().scans.is_empty());
         assert!(s.save_scan(&scan).is_err());
+    }
+    #[test]
+    fn unreadable_rows_do_not_hide_history_or_block_startup() {
+        let s = Store::open(":memory:").unwrap();
+        let p = s.create_project("Teste", "https://example.com").unwrap();
+        let scan = Scan::new(ScanConfig {
+            project_id: p.id.clone(),
+            url: p.url.clone(),
+            authorized: true,
+            allow_private: false,
+            path_prefix: "/".into(),
+            max_requests: 1,
+            max_redirects: 0,
+            timeout_seconds: 2,
+            discovery: false,
+            active_checks: false,
+        });
+        s.save_scan(&scan).unwrap();
+        for (id, data) in [
+            ("broken-json", "{not json"),
+            ("wrong-shape", "{\"status\":\"running\"}"),
+        ] {
+            s.0.execute(
+                "INSERT INTO scans (id,project_id,started_at,data) VALUES (?1,?2,'2099-01-01',?3)",
+                params![id, p.id, data],
+            )
+            .unwrap();
+        }
+        s.interrupt_abandoned().unwrap();
+        let scans = s.snapshot().unwrap().scans;
+        assert_eq!(scans.len(), 1);
+        assert_eq!(scans[0].status, ScanStatus::Interrupted);
     }
     #[test]
     fn invalid_project_does_not_persist() {

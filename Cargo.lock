@@ -3377,6 +3377,7 @@ name = "qypher-desktop"
 version = "0.1.6"
 dependencies = [
  "dirs",
+ "rfd",
  "scanner-core",
  "scanner-http",
  "scanner-report",

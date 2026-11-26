@@ -57,4 +57,6 @@ export const api = {
   compare: (before: string, after: string) => call<Comparison>('compare_scans', { before, after }),
   export: (id: string, format: string, redact: boolean) =>
     call<string | null>('export_scan', { id, format, redact }),
+  updateStatus: () => call<string | null>('update_status'),
+  installUpdate: () => call<void>('install_update'),
 };

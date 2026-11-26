@@ -1,10 +1,10 @@
-use super::{with_store, Active, AppState};
+use super::{with_store, Active, ActiveSlot, AppState};
 use scanner_core::{parse_target, ScanStatus};
 use scanner_http::{
     lab::{self, LabRequest, LabRun},
     ScanCancellation,
 };
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
@@ -65,11 +65,22 @@ pub async fn start_lab(
     }
     let db = state.db.clone();
     tauri::async_runtime::spawn(async move {
+        let mut slot = ActiveSlot::new(app.clone());
         let _ = app.emit("lab-progress", &initial);
-        let result = lab::run(initial, request, cancel, |run| {
-            let _ = app.emit("lab-progress", run);
-        })
-        .await;
+        let fallback = initial.clone();
+        let progress_app = app.clone();
+        // Tarefa separada: um pânico no Lab vira falha registrada, não um app travado.
+        let worker = tauri::async_runtime::spawn(async move {
+            lab::run(initial, request, cancel, move |run| {
+                let _ = progress_app.emit("lab-progress", run);
+            })
+            .await
+        });
+        let result = worker.await.unwrap_or_else(|_| {
+            let mut run = fallback;
+            run.mark_crashed();
+            run
+        });
         let saved = result.clone();
         if let Err(error) = with_store(db, move |store| store.save_lab(&saved)).await {
             let _ = app.emit(
@@ -77,17 +88,8 @@ pub async fn start_lab(
                 format!("Não foi possível salvar o resultado do Lab: {error}"),
             );
         }
-        if let Ok(mut active) = app.state::<AppState>().active.lock() {
-            *active = None;
-        }
+        slot.release();
         let _ = app.emit("lab-finished", &result);
-        if app
-            .state::<AppState>()
-            .exit_after_cancel
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            app.exit(0);
-        }
     });
     Ok(id)
 }

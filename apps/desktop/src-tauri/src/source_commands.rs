@@ -1,10 +1,10 @@
-use super::{with_store, Active, AppState};
+use super::{with_store, Active, ActiveSlot, AppState};
 use scanner_core::ScanStatus;
 use scanner_source::report::{self, SourceReportFormat};
 use scanner_source::{SourceConfig, SourceScan};
 use serde::Serialize;
 use std::path::PathBuf;
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Clone, Serialize)]
@@ -149,6 +149,7 @@ pub async fn start_source(
     }
     let db = state.db.clone();
     tauri::async_runtime::spawn(async move {
+        let mut slot = ActiveSlot::new(app.clone());
         let _ = app.emit("source-progress", &scan);
         let worker_app = app.clone();
         let worker_cancel = cancel.clone();
@@ -190,17 +191,8 @@ pub async fn start_source(
                 format!("Não foi possível persistir a análise de código: {error}"),
             );
         }
-        if let Ok(mut active) = app.state::<AppState>().active.lock() {
-            *active = None;
-        }
+        slot.release();
         let _ = app.emit("source-finished", &scan);
-        if app
-            .state::<AppState>()
-            .exit_after_cancel
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            app.exit(0);
-        }
     });
     Ok(id)
 }

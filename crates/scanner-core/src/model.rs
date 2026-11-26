@@ -462,6 +462,22 @@ impl Scan {
     pub fn log(&mut self, event: &str, message: &str, level: LogLevel) {
         self.logs.push(LogEntry::new(event, message, level));
     }
+    /// Encerra a execução após uma falha interna do worker (por exemplo, pânico), sem
+    /// inferir nada sobre os achados: a cobertura fica inconclusiva.
+    pub fn mark_crashed(&mut self) {
+        self.status = ScanStatus::Failed;
+        self.finished_at = Some(Utc::now().to_rfc3339());
+        self.risk = None;
+        self.error = Some(
+            "Falha interna no motor de análise; a execução foi interrompida. Cobertura inconclusiva."
+                .into(),
+        );
+        self.log(
+            "scan.crashed",
+            "Falha interna no worker; nenhuma conclusão pode ser inferida.",
+            LogLevel::Error,
+        );
+    }
     pub fn new(config: ScanConfig) -> Self {
         Self {
             schema_version: 1,
