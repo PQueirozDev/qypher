@@ -49,6 +49,8 @@ fn not_run(id: &str, resource: &str, reason: &str) -> CheckResult {
         status: CheckStatus::NotRun,
         reason: reason.into(),
         findings: vec![],
+        // A análise passiva não faz requisições: TLS e descoberta ficam fora por desenho.
+        not_applicable: true,
     }
 }
 
@@ -146,6 +148,7 @@ pub fn analyze(input: PassiveInput) -> Result<PassiveReport, String> {
                 }
                 .into(),
                 findings,
+                not_applicable: false,
             });
         }
         None => checks.push(not_run(

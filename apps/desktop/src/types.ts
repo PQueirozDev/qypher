@@ -68,6 +68,16 @@ export interface CheckResult {
   status: 'passed' | 'finding' | 'not_run' | 'error';
   reason: string;
   findings: Finding[];
+  /** Não executado por desenho (não se aplica ou omitido pela política), não por limite. */
+  notApplicable?: boolean;
+}
+export type RedirectBlock = 'other_origin' | 'out_of_scope' | 'limit' | 'budget' | 'invalid';
+/** Redirecionamento que não foi seguido; a análise conclui com o que já foi observado. */
+export interface BlockedRedirect {
+  /** Destino sem query nem fragmento. */
+  to: string | null;
+  kind: RedirectBlock;
+  reason: string;
 }
 export interface Scan {
   schemaVersion: number;
@@ -91,6 +101,7 @@ export interface Scan {
     low: number;
     info: number;
   } | null;
+  blockedRedirect?: BlockedRedirect | null;
 }
 export interface Snapshot {
   projects: Project[];

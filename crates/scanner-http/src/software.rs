@@ -78,33 +78,45 @@ fn numbers(version: &str) -> (u32, u32, u32) {
     )
 }
 
+/// Quantos componentes numéricos a versão anuncia (`2` → 1, `2.4.62` → 3). `ServerTokens
+/// Major` envia só `Apache/2`, que não diz a série e não pode ser tratado como 2.0 ou 2.2.
+fn components(version: &str) -> usize {
+    version
+        .split(['.', '-', '_'])
+        .take_while(|p| p.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .count()
+}
+
 /// Motivo pelo qual uma versão anunciada é um risco. `true` no segundo campo = falha crítica
-/// conhecida (execução remota de código), que eleva a severidade.
+/// conhecida (execução remota de código), que eleva a severidade. Datas de fim de suporte
+/// conferidas em novembro de 2026.
 pub fn outdated(product: &str, version: &str) -> Option<(&'static str, bool)> {
     let v = numbers(version);
+    // Regras por série (maior.menor) exigem que a versão anuncie as duas partes.
+    let series = components(version) >= 2;
     match product.to_ascii_lowercase().as_str() {
         "apache" if v == (2, 4, 49) || v == (2, 4, 50) => Some((
             "Apache 2.4.49/2.4.50 tem path traversal com execução remota de código (CVE-2021-41773 e CVE-2021-42013)",
             true,
         )),
-        "apache" if (v.0, v.1) < (2, 4) => Some((
+        "apache" if series && (v.0, v.1) < (2, 4) => Some((
             "a série Apache 2.2 e anteriores não recebe correções de segurança desde 2018",
             false,
         )),
-        "php" if (v.0, v.1) < (8, 2) => Some((
-            "esta série do PHP não recebe mais correções de segurança (PHP 8.1 encerrou o suporte em 31/12/2025)",
+        "php" if series && (v.0, v.1) < (8, 2) => Some((
+            "esta série do PHP não recebe mais correções de segurança (PHP 8.1 encerrou o suporte em 31/12/2025; o 8.2 encerra em 31/12/2026)",
             false,
         )),
         "microsoft-iis" if v.0 < 10 => Some((
             "IIS anterior ao 10 roda em Windows Server 2012 R2 ou mais antigo, sem suporte desde outubro de 2023",
             false,
         )),
-        "openssl" if v.0 < 3 => Some((
-            "OpenSSL anterior à série 3.x não recebe correções públicas (1.1.1 encerrou o suporte em setembro de 2023)",
+        "openssl" if series && (v.0, v.1) < (3, 5) => Some((
+            "esta série do OpenSSL não recebe mais correções públicas (3.0 encerrou em setembro de 2026 e 3.4 em outubro de 2026; a série com suporte longo é a 3.5). Distribuições Linux podem manter correções próprias: confirme com o pacote instalado",
             false,
         )),
-        "python" | "cpython" if (v.0, v.1) < (3, 10) => Some((
-            "esta série do Python não recebe mais correções de segurança (3.9 encerrou o suporte em outubro de 2025)",
+        "python" | "cpython" if series && (v.0, v.1) < (3, 11) => Some((
+            "esta série do Python não recebe mais correções de segurança (3.10 encerrou o suporte em outubro de 2026)",
             false,
         )),
         _ => None,
@@ -165,8 +177,14 @@ mod tests {
         assert!(outdated("Microsoft-IIS", "8.5").is_some());
         assert!(outdated("Microsoft-IIS", "10.0").is_none());
         assert!(outdated("OpenSSL", "1.1.1k").is_some());
-        assert!(outdated("OpenSSL", "3.0.13").is_none());
+        assert!(outdated("OpenSSL", "3.0.13").is_some());
+        assert!(outdated("OpenSSL", "3.5.1").is_none());
         assert!(outdated("Python", "2.7.18").is_some());
+        assert!(outdated("Python", "3.10.12").is_some());
+        assert!(outdated("Python", "3.12.3").is_none());
+        // `ServerTokens Major`: só a versão maior não identifica a série.
+        assert!(outdated("Apache", "2").is_none());
+        assert!(outdated("PHP", "8").is_none());
         assert!(outdated("nginx", "1.18.0").is_none());
         assert!(development_server("Werkzeug").is_some());
         assert!(development_server("gunicorn").is_none());

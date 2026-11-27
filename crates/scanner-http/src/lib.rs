@@ -23,17 +23,183 @@ use x509_parser::prelude::*;
 
 pub use tokio_util::sync::CancellationToken as ScanCancellation;
 
-/// Um redirecionamento é "canônico" (mesmo site) quando só muda o esquema (http→https)
-/// ou alterna o prefixo `www.` do host. Nesses casos seguir é seguro e esperado;
-/// qualquer outro destino continua exigindo nova autorização do usuário.
+/// Um redirecionamento é "canônico" (mesmo site) quando só muda o esquema de http para
+/// https (nas portas padrão) e/ou alterna o prefixo `www.` do host. Nesses casos seguir é
+/// seguro e esperado; rebaixar para http, trocar de porta ou de host continua exigindo nova
+/// autorização do usuário.
 fn canonical_redirect(from: &Url, to: &Url) -> bool {
-    match (from.host_str(), to.host_str()) {
+    let same_host = match (from.host_str(), to.host_str()) {
         (Some(a), Some(b)) => {
             let bare = |h: &str| h.strip_prefix("www.").unwrap_or(h).to_ascii_lowercase();
             bare(a) == bare(b)
         }
         _ => false,
+    };
+    let same_transport = from.scheme() == to.scheme() && from.port() == to.port();
+    let upgrade = from.scheme() == "http"
+        && to.scheme() == "https"
+        && from.port().is_none()
+        && to.port().is_none();
+    same_host && (same_transport || upgrade)
+}
+
+/// Destino de um redirecionamento, resolvido contra a URL atual (antes de qualquer DNS).
+fn redirect_location(url: &Url, headers: &HeaderMap) -> Result<Url, &'static str> {
+    let location = headers
+        .get("location")
+        .ok_or("Redirecionamento sem Location.")?
+        .to_str()
+        .map_err(|_| "Location inválido.")?;
+    let next = url
+        .join(location)
+        .map_err(|_| "URL de redirecionamento inválida.")?;
+    if matches!(next.scheme(), "http" | "https") {
+        Ok(next)
+    } else {
+        Err("Redirecionamento para esquema não HTTP.")
     }
+}
+
+/// Texto do bloqueio por escopo: aponta o caminho de destino (sem query) e o motivo comum.
+fn out_of_scope_reason(next: &Url) -> String {
+    if next.query().is_some() || next.fragment().is_some() || !next.username().is_empty() {
+        format!(
+            "O site redireciona para {} com parâmetros na URL (comum em telas de login). Por segurança, URLs com parâmetros não são seguidas.",
+            next.path()
+        )
+    } else {
+        format!(
+            "O site redireciona para {}, fora do caminho autorizado.",
+            next.path()
+        )
+    }
+}
+
+/// Erro do rustls dentro de `io::Error` aninhados (o hyper embrulha duas vezes, e
+/// `io::Error::source` pula o nível interno).
+fn rustls_error<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
+    if let Some(tls) = error.downcast_ref::<rustls::Error>() {
+        return Some(tls);
+    }
+    let inner = error.downcast_ref::<std::io::Error>()?.get_ref()?;
+    rustls_error(inner)
+}
+
+/// Problema de certificado que fez o handshake falhar, se for esse o motivo do erro.
+fn certificate_problem(error: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+    use rustls::CertificateError as C;
+    let mut current = Some(error);
+    while let Some(e) = current {
+        if let Some(rustls::Error::InvalidCertificate(problem)) = rustls_error(e) {
+            return Some(match problem {
+                C::Expired | C::ExpiredContext { .. } => "o certificado expirou",
+                C::NotValidYet | C::NotValidYetContext { .. } => "o certificado ainda não é válido",
+                C::UnknownIssuer => {
+                    "o emissor não é reconhecido (certificado autoassinado ou cadeia intermediária ausente)"
+                }
+                C::NotValidForName | C::NotValidForNameContext { .. } => {
+                    "o certificado não corresponde ao nome do site"
+                }
+                C::Revoked => "o certificado foi revogado",
+                C::BadSignature => "a assinatura do certificado é inválida",
+                _ => "o certificado foi rejeitado na validação",
+            });
+        }
+        current = e.source();
+    }
+    None
+}
+
+/// Certificado inválido vira achado (e análise concluída), não falha da execução: é
+/// exatamente o tipo de problema que o usuário precisa ver. Nada mais é requisitado sem
+/// um canal confiável.
+fn record_invalid_certificate(scan: &mut Scan, url: &Url, problem: &str) {
+    let mut finding = Finding::at(
+        "tls.invalid-certificate",
+        url.as_str(),
+        "Certificado TLS inválido",
+        Severity::High,
+        &format!("A validação do certificado falhou no handshake: {problem}."),
+        "Navegadores exibem alerta de site inseguro e bloqueiam o acesso; quem ignora o aviso fica exposto a interceptação (man-in-the-middle).",
+        "Renove ou corrija o certificado (Let's Encrypt é gratuito), sirva a cadeia intermediária completa e confira se o nome do site consta no certificado.",
+        "OWASP WSTG-CRYP-01 — https://owasp.org/www-project-web-security-testing-guide/",
+    );
+    finding.category = "TLS".into();
+    finding.confidence = "confirmed".into();
+    scan.checks.push(CheckResult {
+        detector_id: "tls.invalid-certificate".into(),
+        detector_version: "1.0.0".into(),
+        resource: url.to_string(),
+        status: CheckStatus::Finding,
+        reason: "Handshake recusado pela validação do certificado; nenhuma outra requisição foi feita a este endereço.".into(),
+        findings: vec![finding.clone()],
+        not_applicable: false,
+    });
+    scan.findings.push(finding);
+    scan.log(
+        "tls.invalid",
+        &format!("Certificado inválido: {problem}. As demais verificações não rodam sem um canal confiável."),
+        LogLevel::Warn,
+    );
+}
+
+/// Redirecionamento que não pode ser seguido: registra o motivo e conclui com cobertura
+/// parcial. As fases que não dependem da página final (arquivos expostos e testes ativos na
+/// origem autorizada) ainda rodam, se foram pedidas.
+#[allow(clippy::too_many_arguments)]
+async fn stop_at_redirect(
+    scan: &mut Scan,
+    url: &Url,
+    client: &Client,
+    to: Option<Url>,
+    kind: RedirectBlock,
+    reason: String,
+    cancel: &CancellationToken,
+    progress: &(impl Fn(&Scan) + Send + Sync),
+) -> Result<(), String> {
+    let to = to.map(|mut target| {
+        target.set_query(None);
+        target.set_fragment(None);
+        let _ = target.set_username("");
+        let _ = target.set_password(None);
+        target.to_string()
+    });
+    scan.log(
+        "redirect.blocked",
+        &format!(
+            "Redirecionamento não seguido. {reason} A análise continua com a resposta já obtida."
+        ),
+        LogLevel::Warn,
+    );
+    scan.checks.push(CheckResult {
+        detector_id: "redirect.follow".into(),
+        detector_version: "1.0.0".into(),
+        resource: url.to_string(),
+        status: CheckStatus::NotRun,
+        reason: reason.clone(),
+        findings: vec![],
+        not_applicable: false,
+    });
+    scan.blocked_redirect = Some(BlockedRedirect { to, kind, reason });
+    progress(scan);
+    if scan.config.discovery {
+        scan.checks.push(CheckResult {
+            detector_id: "page.content".into(),
+            detector_version: "1.0.0".into(),
+            resource: url.to_string(),
+            status: CheckStatus::NotRun,
+            reason: "Página final não alcançada: o redirecionamento não foi seguido, então o HTML não foi analisado.".into(),
+            findings: vec![],
+            not_applicable: false,
+        });
+        discovery::exposures(scan, url, client, &[], cancel, progress).await?;
+    }
+    if scan.config.active_checks {
+        discovery::active(scan, url, client, cancel).await?;
+        probes::http_redirect(scan, url, cancel).await?;
+        progress(scan);
+    }
+    Ok(())
 }
 
 /// Identificação enviada em todos os pedidos, para o dono do alvo reconhecer a auditoria.
@@ -44,8 +210,22 @@ pub(crate) const USER_AGENT: &str = concat!(
 );
 
 fn header_facts(headers: &HeaderMap) -> (BTreeMap<String, String>, Vec<CookieFact>) {
+    // `Vary` repetido (ex.: `Vary: Accept-Encoding` e `Vary: Origin`) vale como uma lista só;
+    // ler só o primeiro gerava um falso "Vary: Origin ausente".
+    let vary = headers
+        .get_all("vary")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(", ");
     facts_from(
-        |name| headers.get(name).and_then(|h| h.to_str().ok()),
+        |name| {
+            if name == "vary" {
+                (!vary.is_empty()).then_some(vary.as_str())
+            } else {
+                headers.get(name).and_then(|h| h.to_str().ok())
+            }
+        },
         headers
             .get_all("set-cookie")
             .iter()
@@ -283,11 +463,27 @@ async fn execute(
         );
         progress(scan);
         let start = Instant::now();
-        let response = tokio::select! {
+        let sent = tokio::select! {
             biased;
             _=cancel.cancelled()=>return Err("cancelled".into()),
-            result=client.get(url.clone()).send()=>result.map_err(|e|
-                if e.is_timeout() {"Timeout HTTP/TLS."} else if e.is_connect() {"Falha de conexão ou validação TLS. Certificados inválidos não são aceitos."} else {"Falha de protocolo HTTP."})?
+            result=client.get(url.clone()).send()=>result,
+        };
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if let Some(problem) = certificate_problem(&error) {
+                    record_invalid_certificate(scan, &url, problem);
+                    return Ok(());
+                }
+                return Err(if error.is_timeout() {
+                    "Timeout HTTP/TLS."
+                } else if error.is_connect() {
+                    "Falha de conexão: o servidor não respondeu ou recusou a conexão."
+                } else {
+                    "Falha de protocolo HTTP."
+                }
+                .into());
+            }
         };
         let tls = response
             .extensions()
@@ -342,18 +538,14 @@ async fn execute(
         } else {
             None
         };
-        if response.headers().get_all("set-cookie").iter().count() > 64
+        // Cookies fora do padrão ou em excesso deixam só a análise de cookies inconclusiva;
+        // o resto da resposta continua valendo.
+        let cookies_inconclusive = response.headers().get_all("set-cookie").iter().count() > 64
             || response
                 .headers()
                 .get_all("set-cookie")
                 .iter()
-                .any(|v| v.to_str().is_err())
-        {
-            return Err(
-                "Cabeçalhos de cookies inválidos ou acima do limite de 64; cobertura inconclusiva."
-                    .into(),
-            );
-        }
+                .any(|v| v.to_str().is_err());
         let (headers, cookies) = header_facts(response.headers());
         let observation = HttpObservation {
             url: url.to_string(),
@@ -364,7 +556,15 @@ async fn execute(
             tls,
             tls_probe,
         };
-        let checks = detectors::analyze(&observation);
+        let mut checks = detectors::analyze(&observation);
+        if cookies_inconclusive {
+            for check in checks.iter_mut().filter(|c| {
+                c.detector_id.starts_with("cookies.") && c.status == CheckStatus::Passed
+            }) {
+                check.status = CheckStatus::Error;
+                check.reason = "Cabeçalhos Set-Cookie fora do padrão ou acima de 64; análise de cookies inconclusiva.".into();
+            }
+        }
         scan.findings
             .extend(checks.iter().flat_map(|c| c.findings.clone()));
         scan.checks.extend(checks);
@@ -382,40 +582,101 @@ async fn execute(
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 return Ok(());
             }
-            let location = response
-                .headers()
-                .get("location")
-                .ok_or("Redirecionamento sem Location.")?
-                .to_str()
-                .map_err(|_| "Location inválido.")?;
-            // Join and validate before any DNS lookup or connection to the next hop.
-            let next = url
-                .join(location)
-                .map_err(|_| "URL de redirecionamento inválida.")?;
-            if next.origin() != url.origin() && matches!(next.scheme(), "http" | "https") {
-                if canonical_redirect(&url, &next) {
-                    // Mesmo site (http→https ou apex↔www): seguir é seguro e esperado.
-                    scan.log(
-                        "redirect.canonical",
-                        &format!(
-                            "Redirecionamento canônico seguido para {} (mesmo site).",
-                            next.origin().ascii_serialization()
-                        ),
-                        LogLevel::Info,
-                    );
-                    scan.config.url = next.to_string();
-                    scan.config.path_prefix = "/".into();
-                } else {
-                    // Outro site: a origem de destino não é segredo e permite autorizar o endereço certo.
-                    return Err(format!(
-                        "O site redireciona para {} — fora do endereço autorizado. Analise esse endereço.",
-                        next.origin().ascii_serialization()
-                    ));
+            // Resolve e valida antes de qualquer DNS ou conexão com o próximo salto.
+            let next = match redirect_location(&url, response.headers()) {
+                Ok(next) => next,
+                Err(reason) => {
+                    return stop_at_redirect(
+                        scan,
+                        &url,
+                        &client,
+                        None,
+                        RedirectBlock::Invalid,
+                        reason.into(),
+                        cancel,
+                        progress,
+                    )
+                    .await;
                 }
+            };
+            let mut scope = scan.config.clone();
+            let origin_changed = next.origin() != url.origin();
+            if origin_changed {
+                if !canonical_redirect(&url, &next) {
+                    // Outro site: a origem de destino não é segredo e permite autorizar o endereço certo.
+                    let reason = format!(
+                        "O site redireciona para {}, fora do endereço autorizado. Analise esse endereço.",
+                        next.origin().ascii_serialization()
+                    );
+                    return stop_at_redirect(
+                        scan,
+                        &url,
+                        &client,
+                        Some(next),
+                        RedirectBlock::OtherOrigin,
+                        reason,
+                        cancel,
+                        progress,
+                    )
+                    .await;
+                }
+                // Mesmo site (http→https ou apex↔www): a nova origem passa a ser a autorizada,
+                // com o mesmo prefixo de caminho.
+                let mut base = next.clone();
+                base.set_query(None);
+                base.set_fragment(None);
+                scope.url = base.to_string();
             }
-            scan.config.check_url(&next).map_err(|e| e.to_string())?;
-            if redirect == scan.config.max_redirects {
-                return Err("Limite de redirecionamentos atingido.".into());
+            if scope.check_url(&next).is_err() {
+                let reason = out_of_scope_reason(&next);
+                return stop_at_redirect(
+                    scan,
+                    &url,
+                    &client,
+                    Some(next),
+                    RedirectBlock::OutOfScope,
+                    reason,
+                    cancel,
+                    progress,
+                )
+                .await;
+            }
+            let limit = if redirect == scan.config.max_redirects {
+                Some((
+                    RedirectBlock::Limit,
+                    "Limite de redirecionamentos atingido.",
+                ))
+            } else if scan.request_count >= scan.config.max_requests {
+                Some((
+                    RedirectBlock::Budget,
+                    "Orçamento de requisições esgotado antes de concluir os redirecionamentos.",
+                ))
+            } else {
+                None
+            };
+            if let Some((kind, reason)) = limit {
+                return stop_at_redirect(
+                    scan,
+                    &url,
+                    &client,
+                    Some(next),
+                    kind,
+                    reason.into(),
+                    cancel,
+                    progress,
+                )
+                .await;
+            }
+            if origin_changed {
+                scan.log(
+                    "redirect.canonical",
+                    &format!(
+                        "Redirecionamento canônico seguido para {} (mesmo site).",
+                        next.origin().ascii_serialization()
+                    ),
+                    LogLevel::Info,
+                );
+                scan.config = scope;
             }
             url = next;
         } else {
@@ -475,6 +736,7 @@ async fn deep_checks(
                 },
                 reason: if complete { "Análise estática do HTML: recursos externos, bibliotecas, conteúdo misto, formulários e segredos." } else { "HTML acima de 1 MiB; achados limitados ao prefixo lido e cobertura inconclusiva." }.into(),
                 findings: findings.clone(),
+                not_applicable: false,
             });
                 scan.findings.extend(findings);
             }
@@ -727,14 +989,266 @@ mod tests {
             &u("https://meusite.com.br/"),
             &u("https://meusite.vercel.app/")
         ));
+        // Rebaixar para http ou trocar de porta muda a origem autorizada: não é canônico.
+        assert!(!canonical_redirect(
+            &u("https://exemplo.com/"),
+            &u("http://exemplo.com/")
+        ));
+        assert!(!canonical_redirect(
+            &u("https://exemplo.com/"),
+            &u("https://exemplo.com:8443/")
+        ));
+        assert!(!canonical_redirect(
+            &u("http://exemplo.com:8080/"),
+            &u("https://exemplo.com:8080/")
+        ));
+    }
+    /// Servidor que responde conforme o caminho e registra cada caminho pedido.
+    async fn routed_fixture(
+        route: fn(&str) -> &'static str,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut data = [0; 4096];
+                    let n = socket.read(&mut data).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&data[..n]).to_string();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    log.lock().unwrap().push(path.clone());
+                    let _ = socket.write_all(route(&path).as_bytes()).await;
+                });
+            }
+        });
+        (url, seen, task)
     }
     #[tokio::test]
     async fn redirect_out_of_scope_is_never_requested() {
         let (url,task)=fixture("HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\n\r\n").await;
         let s = run(Scan::new(config(url)), CancellationToken::new(), |_| {}).await;
         task.abort();
-        assert_eq!(s.status, ScanStatus::Failed);
+        // A análise conclui com o que foi observado; o destino bloqueado nunca é contatado.
+        assert_eq!(s.status, ScanStatus::Completed);
         assert_eq!(s.request_count, 1);
+        let blocked = s
+            .blocked_redirect
+            .expect("redirecionamento bloqueado registrado");
+        assert_eq!(blocked.kind, RedirectBlock::OtherOrigin);
+        assert_eq!(
+            blocked.to.as_deref(),
+            Some("http://169.254.169.254/latest/meta-data/")
+        );
+        assert!(s
+            .checks
+            .iter()
+            .any(|c| c.detector_id == "redirect.follow" && c.status == CheckStatus::NotRun));
+    }
+    #[tokio::test]
+    async fn login_redirect_with_query_completes_without_following_it() {
+        let (url, seen, task) = routed_fixture(|path| match path {
+            "/" => "HTTP/1.1 302 Found\r\nLocation: /login?next=%2F&token=abc123\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.max_requests = 60;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        assert!(s.risk.is_some());
+        let blocked = s
+            .blocked_redirect
+            .clone()
+            .expect("redirecionamento bloqueado");
+        assert_eq!(blocked.kind, RedirectBlock::OutOfScope);
+        assert!(blocked
+            .to
+            .as_deref()
+            .is_some_and(|to| to.ends_with("/login")));
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            seen.iter().all(|p| !p.starts_with("/login")),
+            "o destino com parâmetros nunca é requisitado: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|p| p == "/.env"),
+            "arquivos expostos ainda são verificados na origem autorizada"
+        );
+        assert!(s
+            .checks
+            .iter()
+            .any(|c| c.detector_id == "page.content" && c.status == CheckStatus::NotRun));
+        assert!(!format!("{s:?}").contains("abc123"));
+    }
+    /// Resposta HTTP completa e estática (os fixtures exigem `&'static str`).
+    fn leaked_response(status: &str, content_type: &str, body: String) -> &'static str {
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        Box::leak(response.into_boxed_str())
+    }
+    #[tokio::test]
+    async fn spa_fallback_and_large_source_maps_are_classified_correctly() {
+        use std::sync::OnceLock;
+        static PAGE: OnceLock<&'static str> = OnceLock::new();
+        static FALLBACK: OnceLock<&'static str> = OnceLock::new();
+        static MAP: OnceLock<&'static str> = OnceLock::new();
+        let (url, _seen, task) = routed_fixture(|path| match path {
+            "/" => PAGE.get_or_init(|| {
+                leaked_response(
+                    "200 OK",
+                    "text/html",
+                    "<!doctype html><html><head><script type=\"module\" src=\"/assets/index.js\"></script></head><body><div id=\"root\"></div></body></html>".into(),
+                )
+            }),
+            "/assets/index.js" => "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 13\r\nConnection: close\r\n\r\nconst a = 1;\n",
+            "/assets/index.js.map" => MAP.get_or_init(|| {
+                leaked_response(
+                    "200 OK",
+                    "application/json",
+                    format!(
+                        "{{\"version\":3,\"file\":\"index.js\",\"sources\":[\"../src/main.ts\"],\"sourcesContent\":[\"{}\"],\"names\":[],\"mappings\":\"AAAA\"}}",
+                        "const x = 1;\\n".repeat(25_000)
+                    ),
+                )
+            }),
+            // Fallback de SPA: qualquer outro caminho devolve 200 com o index.html (> 8 KiB).
+            _ => FALLBACK.get_or_init(|| {
+                leaked_response(
+                    "200 OK",
+                    "text/html",
+                    format!(
+                        "<!doctype html><html><head><title>App</title></head><body>{}</body></html>",
+                        "<p>conteúdo</p>".repeat(1_500)
+                    ),
+                )
+            }),
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.max_requests = 100;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let map = s
+            .checks
+            .iter()
+            .find(|c| c.detector_id == "exposure.source-map")
+            .expect("source map verificado");
+        assert_eq!(map.status, CheckStatus::Finding, "{}", map.reason);
+        let errors: Vec<_> = s
+            .checks
+            .iter()
+            .filter(|c| c.detector_id.starts_with("exposure.") && c.status == CheckStatus::Error)
+            .map(|c| format!("{} {}", c.detector_id, c.reason))
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "fallback HTML não é inconclusivo: {errors:?}"
+        );
+        assert!(s
+            .checks
+            .iter()
+            .any(|c| c.detector_id == "exposure.env" && c.status == CheckStatus::Passed));
+    }
+    #[tokio::test]
+    async fn tight_budget_keeps_high_value_probes_and_cuts_low_severity_paths() {
+        use std::sync::OnceLock;
+        static PAGE: OnceLock<&'static str> = OnceLock::new();
+        let (url, _seen, task) = routed_fixture(|path| match path {
+            "/" => PAGE.get_or_init(|| {
+                leaked_response(
+                    "200 OK",
+                    "text/html",
+                    "<!doctype html><html><head><script src=\"/app.js\"></script></head><body>ok</body></html>".into(),
+                )
+            }),
+            "/app.js" => "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 13\r\nConnection: close\r\n\r\nconst a = 1;\n",
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.active_checks = true;
+        c.max_requests = 40;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        assert!(s.request_count <= 40);
+        let ran = |id: &str| {
+            s.checks
+                .iter()
+                .any(|c| c.detector_id == id && c.status != CheckStatus::NotRun)
+        };
+        for id in [
+            "page.bundle-secret",
+            "exposure.source-map",
+            "disclosure.security-txt",
+            "disclosure.robots",
+            "disclosure.sitemap",
+            "active.cors-reflection",
+            "exposure.env",
+            "exposure.git-head",
+        ] {
+            assert!(ran(id), "{id} deveria rodar mesmo com orçamento apertado");
+        }
+        assert!(s.checks.iter().any(|c| c.detector_id == "exposure.swagger"
+            && c.status == CheckStatus::NotRun
+            && c.reason.contains("menor severidade")));
+    }
+    #[test]
+    fn certificate_failures_are_named() {
+        let wrap = |e: rustls::CertificateError| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                rustls::Error::InvalidCertificate(e),
+            )
+        };
+        assert_eq!(
+            certificate_problem(&wrap(rustls::CertificateError::Expired)),
+            Some("o certificado expirou")
+        );
+        assert!(
+            certificate_problem(&wrap(rustls::CertificateError::UnknownIssuer))
+                .is_some_and(|p| p.contains("autoassinado"))
+        );
+        assert!(
+            certificate_problem(&wrap(rustls::CertificateError::NotValidForName))
+                .is_some_and(|p| p.contains("nome do site"))
+        );
+        // Formato real do hyper: io::Error(Other) → io::Error(InvalidData) → rustls::Error.
+        let nested = std::io::Error::other(wrap(rustls::CertificateError::Expired));
+        assert_eq!(certificate_problem(&nested), Some("o certificado expirou"));
+        let refused = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "recusada");
+        assert_eq!(certificate_problem(&refused), None);
+    }
+    /// Verificação manual de ponta a ponta (rede): `cargo test -p scanner-http -- --ignored`.
+    #[tokio::test]
+    #[ignore = "requer rede (badssl.com)"]
+    async fn expired_certificate_becomes_a_finding() {
+        let mut c = config("https://expired.badssl.com/".into());
+        c.allow_private = false;
+        c.timeout_seconds = 10;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        assert!(s
+            .findings
+            .iter()
+            .any(|f| f.detector_id == "tls.invalid-certificate" && f.evidence.contains("expirou")));
     }
     #[tokio::test]
     async fn private_target_needs_separate_consent() {
@@ -767,7 +1281,11 @@ mod tests {
         c.max_requests = 1;
         let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
         task.abort();
-        assert_eq!(s.status, ScanStatus::Failed);
+        assert_eq!(s.status, ScanStatus::Completed);
         assert_eq!(s.request_count, 1);
+        assert_eq!(
+            s.blocked_redirect.map(|b| b.kind),
+            Some(RedirectBlock::Budget)
+        );
     }
 }

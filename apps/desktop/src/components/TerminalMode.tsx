@@ -157,6 +157,11 @@ export function TerminalMode({
     );
     push({ text: '' });
     if (scan.error) push({ text: `  ! ${sanitizeTechnicalText(scan.error)}`, cls: 't-warn' });
+    if (scan.blockedRedirect)
+      push({
+        text: `  ! redirecionamento não seguido: ${sanitizeTechnicalText(scan.blockedRedirect.reason)}`,
+        cls: 't-warn',
+      });
     push({ text: `  ┌─ resultado ${id.slice(0, 8)} ${'─'.repeat(26)}`, cls: 't-muted' });
     push({
       text: `  │ nota de postura: ${score ?? '—'}/100`,

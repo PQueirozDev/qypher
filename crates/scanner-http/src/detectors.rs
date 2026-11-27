@@ -36,6 +36,39 @@ fn is_session_cookie(name: &str) -> bool {
         )
 }
 
+/// Verificações que dizem respeito à página entregue, não a um salto de redirecionamento.
+const PAGE_LEVEL: [&str; 10] = [
+    "transport.https",
+    "headers.csp",
+    "headers.csp-strength",
+    "headers.csp-report-only",
+    "headers.nosniff",
+    "headers.referrer",
+    "headers.permissions",
+    "headers.framing",
+    "cors.policy",
+    "cors.credentials",
+];
+
+/// Motivo específico de uma verificação que não se aplica à resposta observada.
+fn not_applicable_reason(id: &str, https: bool) -> &'static str {
+    match id {
+        "tls.expiry" | "tls.certificate" => "Resposta sem TLS (HTTP): não há certificado para avaliar.",
+        "tls.legacy-version" | "tls.weak-cipher" => {
+            "As sondas de versão e cifra TLS só rodam em HTTPS na varredura profunda com testes ativos."
+        }
+        "headers.hsts" => "HSTS só se aplica a respostas HTTPS.",
+        "headers.hsts-strength" if !https => "HSTS só se aplica a respostas HTTPS.",
+        "headers.hsts-strength" => {
+            "HSTS ausente ou sem max-age: a força só é avaliada quando o cabeçalho existe."
+        }
+        "headers.csp-strength" => {
+            "CSP ausente ou sem diretivas avaliáveis: a força só é medida quando a política existe."
+        }
+        _ => "Não se aplica a esta resposta.",
+    }
+}
+
 pub struct NativeDetector {
     pub id: &'static str,
     pub run: fn(&HttpObservation) -> Option<Finding>,
@@ -45,25 +78,30 @@ impl Detector for NativeDetector {
         self.id
     }
     fn analyze(&self, o: &HttpObservation) -> CheckResult {
-        let finding = (self.run)(o);
         let https = o.url.starts_with("https://");
-        let not_run = match self.id {
-            "tls.expiry" | "tls.certificate" => o.tls.is_none(),
-            "tls.legacy-version" | "tls.weak-cipher" => o.tls_probe.is_none(),
-            "headers.hsts" => !https,
-            // Só avaliam a qualidade quando o cabeçalho existe e foi analisado nesta versão.
-            "headers.hsts-strength" => {
-                !https
-                    || o.headers
-                        .get("strict-transport-security")
-                        .is_none_or(|v| !v.starts_with("max-age="))
-            }
-            "headers.csp-strength" => o
-                .headers
-                .get("content-security-policy")
-                .is_none_or(|v| analysis::csp_summary_issues(v).is_none()),
-            _ => false,
-        };
+        // Transporte e cabeçalhos de página (CSP, framing, CORS…) só valem na resposta final:
+        // num redirecionamento não têm efeito e geravam achados falsos ou duplicados (ex.:
+        // "Transporte sem HTTPS" no salto http→https, que é justamente o comportamento certo).
+        let redirect_hop = (300..400).contains(&o.status) && PAGE_LEVEL.contains(&self.id);
+        let not_run = redirect_hop
+            || match self.id {
+                "tls.expiry" | "tls.certificate" => o.tls.is_none(),
+                "tls.legacy-version" | "tls.weak-cipher" => o.tls_probe.is_none(),
+                "headers.hsts" => !https,
+                // Só avaliam a qualidade quando o cabeçalho existe e foi analisado nesta versão.
+                "headers.hsts-strength" => {
+                    !https
+                        || o.headers
+                            .get("strict-transport-security")
+                            .is_none_or(|v| !v.starts_with("max-age="))
+                }
+                "headers.csp-strength" => o
+                    .headers
+                    .get("content-security-policy")
+                    .is_none_or(|v| analysis::csp_summary_issues(v).is_none()),
+                _ => false,
+            };
+        let finding = if not_run { None } else { (self.run)(o) };
         CheckResult {
             detector_id: self.id.into(),
             detector_version: self.version().into(),
@@ -75,12 +113,16 @@ impl Detector for NativeDetector {
             } else {
                 CheckStatus::Passed
             },
-            reason: if not_run {
-                "Não aplicável nesta resposta ou sem certificado leaf disponível; consulte o protocolo.".into()
+            reason: if redirect_hop {
+                "Resposta de redirecionamento: este item é avaliado na página final.".into()
+            } else if not_run {
+                not_applicable_reason(self.id, https).into()
             } else {
                 "Verificação limitada aos cabeçalhos e ao certificado desta resposta.".into()
             },
             findings: finding.into_iter().collect(),
+            // Todos os casos acima são por desenho: a verificação não se aplica a esta resposta.
+            not_applicable: not_run,
         }
     }
 }
@@ -456,4 +498,70 @@ pub fn registry() -> Vec<Box<dyn Detector>> {
 
 pub fn analyze(observation: &HttpObservation) -> Vec<CheckResult> {
     registry().iter().map(|d| d.analyze(observation)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observe(url: &str, status: u16, headers: &[(&str, &str)]) -> HttpObservation {
+        let (facts, cookies) = crate::facts_from(
+            |name| {
+                headers
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| *v)
+            },
+            std::iter::empty(),
+        );
+        HttpObservation {
+            url: url.into(),
+            status,
+            elapsed_ms: 1,
+            headers: facts,
+            cookies,
+            tls: None,
+            tls_probe: None,
+        }
+    }
+    fn check<'a>(checks: &'a [CheckResult], id: &str) -> &'a CheckResult {
+        checks
+            .iter()
+            .find(|c| c.detector_id == id)
+            .unwrap_or_else(|| panic!("{id} ausente"))
+    }
+
+    #[test]
+    fn redirect_hops_skip_page_level_checks() {
+        let checks = analyze(&observe("http://exemplo.com/", 301, &[]));
+        for id in [
+            "transport.https",
+            "headers.csp",
+            "headers.framing",
+            "cors.policy",
+        ] {
+            let c = check(&checks, id);
+            assert_eq!(c.status, CheckStatus::NotRun, "{id}");
+            assert!(c.not_applicable && c.findings.is_empty(), "{id}");
+        }
+        // A página final em HTTP continua sendo apontada.
+        let final_page = analyze(&observe("http://exemplo.com/home", 200, &[]));
+        assert_eq!(
+            check(&final_page, "transport.https").status,
+            CheckStatus::Finding
+        );
+    }
+
+    #[test]
+    fn not_applicable_reasons_are_specific() {
+        let checks = analyze(&observe("https://exemplo.com/", 200, &[]));
+        let csp = check(&checks, "headers.csp-strength");
+        assert!(csp.not_applicable && csp.reason.contains("CSP ausente"));
+        assert!(!csp.reason.contains("certificado"));
+        let tls = check(&checks, "tls.legacy-version");
+        assert!(tls.not_applicable && tls.reason.contains("varredura profunda"));
+        // Ausência de CSP e HSTS é achado; a força deles é que não se aplica.
+        assert_eq!(check(&checks, "headers.csp").status, CheckStatus::Finding);
+        assert_eq!(check(&checks, "headers.hsts").status, CheckStatus::Finding);
+    }
 }

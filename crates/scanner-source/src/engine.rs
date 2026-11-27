@@ -21,6 +21,28 @@ fn reparse(metadata: &fs::Metadata) -> bool {
         metadata.file_type().is_symlink()
     }
 }
+/// Lockfiles de projetos reais passam fácil do limite por arquivo (o `package-lock.json` de
+/// um app Next.js costuma ter vários MB) e ficavam fora do inventário de dependências.
+const LOCKFILE_LIMIT: u64 = 16 * 1024 * 1024;
+
+fn is_lockfile(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(
+            "package-lock.json"
+                | "npm-shrinkwrap.json"
+                | "yarn.lock"
+                | "pnpm-lock.yaml"
+                | "Cargo.lock"
+                | "poetry.lock"
+                | "Pipfile.lock"
+                | "composer.lock"
+                | "Gemfile.lock"
+                | "go.sum"
+        )
+    )
+}
+
 fn skip_directory(name: &str) -> bool {
     matches!(
         name,
@@ -177,7 +199,12 @@ pub fn inspect(
                 scan.stats.skipped += 1;
                 continue;
             }
-            if metadata.len() > scan.config.max_file_bytes {
+            let file_limit = if is_lockfile(&path) {
+                scan.config.max_file_bytes.max(LOCKFILE_LIMIT)
+            } else {
+                scan.config.max_file_bytes
+            };
+            if metadata.len() > file_limit {
                 scan.stats.skipped += 1;
                 continue;
             }
@@ -194,15 +221,11 @@ pub fn inspect(
                 }
             };
             let mut bytes = vec![];
-            if file
-                .take(scan.config.max_file_bytes + 1)
-                .read_to_end(&mut bytes)
-                .is_err()
-            {
+            if file.take(file_limit + 1).read_to_end(&mut bytes).is_err() {
                 scan.stats.errors += 1;
                 continue;
             }
-            if bytes.len() as u64 > scan.config.max_file_bytes
+            if bytes.len() as u64 > file_limit
                 || bytes.len() as u64 > scan.config.max_total_bytes.saturating_sub(scan.stats.bytes)
             {
                 scan.stats.skipped += 1;

@@ -12,7 +12,34 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-const BODY_LIMIT: usize = 64 * 1024;
+/// Teto de leitura por resposta na busca do marcador (o corpo nunca é acumulado).
+const BODY_LIMIT: usize = 1024 * 1024;
+
+/// Procura o marcador num corpo recebido em pedaços, guardando só a sobreposição entre eles
+/// (o marcador pode cair na divisa de dois pedaços).
+struct MarkerSearch<'a> {
+    marker: &'a [u8],
+    carry: Vec<u8>,
+}
+impl<'a> MarkerSearch<'a> {
+    /// `marker` nunca é vazio: a validação do pedido exige de 24 a 128 bytes.
+    fn new(marker: &'a [u8]) -> Self {
+        Self {
+            marker,
+            carry: Vec::new(),
+        }
+    }
+    fn feed(&mut self, chunk: &[u8]) -> bool {
+        let mut window = std::mem::take(&mut self.carry);
+        window.extend_from_slice(chunk);
+        if window.windows(self.marker.len()).any(|w| w == self.marker) {
+            return true;
+        }
+        let keep = (self.marker.len() - 1).min(window.len());
+        self.carry = window.split_off(window.len() - keep);
+        false
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -426,7 +453,12 @@ async fn observe(
     let marker_observed = if response.status().is_redirection() {
         false
     } else {
-        let mut body = Vec::new();
+        // Busca em streaming: guarda só a sobreposição entre chunks (o marcador pode cair na
+        // divisa), para ao encontrar e nunca acumula o corpo. Páginas reais passam fácil de
+        // 64 KiB, o limite antigo que deixava o Lab inconclusivo.
+        let mut search = MarkerSearch::new(request.marker.as_bytes());
+        let mut read = 0usize;
+        let mut found = false;
         loop {
             let chunk = tokio::select! { biased;
                 _=cancel.cancelled()=>return Err("cancelled".into()),
@@ -435,13 +467,19 @@ async fn observe(
             let Some(chunk) = chunk else {
                 break;
             };
-            if body.len().saturating_add(chunk.len()) > BODY_LIMIT {
-                return Err("Resposta do Lab excedeu 64 KiB; resultado inconclusivo.".into());
+            read = read.saturating_add(chunk.len());
+            if search.feed(&chunk) {
+                found = true;
+                break;
             }
-            body.extend_from_slice(&chunk);
+            if read > BODY_LIMIT {
+                return Err(
+                    "Resposta do Lab passou de 1 MiB sem o marcador; resultado inconclusivo."
+                        .into(),
+                );
+            }
         }
-        body.windows(request.marker.len())
-            .any(|window| window == request.marker.as_bytes())
+        found
     };
     run.requests[index].marker_observed = marker_observed;
     run.requests[index].elapsed_ms = start.elapsed().as_millis() as u64;
@@ -546,6 +584,68 @@ mod tests {
         ] {
             assert!(!serialized.contains(secret), "{secret}");
         }
+    }
+
+    #[test]
+    fn marker_is_found_across_chunk_boundaries() {
+        let marker = b"qypher-fixture-resource-owner";
+        let mut page = vec![b'x'; 5_000];
+        page.extend_from_slice(marker);
+        page.extend(std::iter::repeat_n(b'y', 5_000));
+        for split in 4_990..5_000 + marker.len() + 2 {
+            let (a, b) = page.split_at(split);
+            let mut search = MarkerSearch::new(marker);
+            assert!(search.feed(a) || search.feed(b), "divisa em {split}");
+        }
+        let mut search = MarkerSearch::new(marker);
+        assert!(!search.feed(&page[..5_010]));
+        assert!(search.carry.len() < marker.len());
+        // Byte a byte também funciona.
+        let mut search = MarkerSearch::new(marker);
+        assert!(page
+            .iter()
+            .any(|byte| search.feed(std::slice::from_ref(byte))));
+    }
+
+    #[tokio::test]
+    async fn large_pages_are_searched_without_failing_the_run() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/fixture/owner-resource",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move {
+            for index in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut data = vec![0u8; 8192];
+                let _ = socket.read(&mut data).await.unwrap();
+                let (status, body) = if index == 0 {
+                    // Página real de ~200 KiB com o marcador perto do fim.
+                    let mut body = "<p>conteúdo</p>".repeat(13_000);
+                    body.push_str("qypher-fixture-resource-owner</body>");
+                    (200, body)
+                } else {
+                    (403, "negado".to_string())
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let request = input(url);
+        let result = run(
+            LabRun::new(&request),
+            request,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+        server.await.unwrap();
+        assert_eq!(result.error, None);
+        assert!(result.requests[0].marker_observed);
+        assert_eq!(result.verdict, LabVerdict::NotReproduced);
     }
 
     #[tokio::test]

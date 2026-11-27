@@ -155,6 +155,41 @@ fn mask_value(value: &str) -> String {
     format!("{shown}{bullets} ({n} caracteres)")
 }
 
+/// Há material de chave privada PEM no texto: o cabeçalho seguido de base64 de verdade
+/// (ao menos 64 caracteres, ignorando quebras de linha reais ou escapadas como `\n` dentro de
+/// strings JavaScript). Só o cabeçalho, como nas bibliotecas de criptografia (jsencrypt,
+/// node-forge) que o usam como constante, não conta.
+pub fn private_key_material(text: &str) -> bool {
+    const TAIL: &str = "PRIVATE KEY-----";
+    let mut from = 0;
+    while let Some(offset) = text[from..].find("-----BEGIN") {
+        let begin = from + offset;
+        let Some(tail) = text[begin..].find(TAIL) else {
+            return false;
+        };
+        let header_end = begin + tail + TAIL.len();
+        // Cabeçalho curto (ex.: "-----BEGIN ENCRYPTED PRIVATE KEY-----"), não um trecho qualquer.
+        if tail <= 40 {
+            let mut count = 0;
+            let mut chars = text[header_end..].chars().peekable();
+            while let Some(c) = chars.next() {
+                if c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=') {
+                    count += 1;
+                    if count >= 64 {
+                        return true;
+                    }
+                } else if c == '\\' && matches!(chars.peek(), Some('n' | 'r')) {
+                    chars.next();
+                } else if !c.is_whitespace() {
+                    break;
+                }
+            }
+        }
+        from = header_end;
+    }
+    false
+}
+
 /// Verifica se o lado esquerdo de um par parece um nome de campo (e não conteúdo),
 /// para preservar a estrutura `chave: valor` sem revelar o valor.
 fn is_key_name(key: &str) -> bool {
@@ -163,6 +198,65 @@ fn is_key_name(key: &str) -> bool {
         && k.chars().all(|c| {
             c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | ' ' | '[' | ']')
         })
+}
+
+/// Literal entre aspas que funciona como nome de campo (mantido visível para indicar O QUE
+/// vazou): chave de objeto (`"k":`, `'k' =>`), índice (`['k']`), primeiro argumento de
+/// `define(` e atributos de identificação (`key=`, `name=`, `id=`). Só identificadores.
+fn is_key_literal(before: &str, content: &str, after: &str) -> bool {
+    let identifier = !content.is_empty()
+        && content.len() <= 64
+        && content
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if !identifier {
+        return false;
+    }
+    let before = before.trim_end().to_ascii_lowercase();
+    let after = after.trim_start();
+    after.starts_with(':')
+        || after.starts_with("=>")
+        || (before.ends_with('[') && after.starts_with(']'))
+        || before.ends_with("define(")
+        || ["key=", "name=", "id="]
+            .iter()
+            .any(|attribute| before.ends_with(attribute))
+}
+
+/// Oculta o conteúdo de todo literal entre aspas que é valor, preservando as aspas e as chaves.
+/// Aspas sem fechamento ocultam o restante da linha (lado seguro).
+fn mask_literals(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let quote = chars[i];
+        if !matches!(quote, '"' | '\'' | '`') {
+            out.push(quote);
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < chars.len() && chars[end] != quote {
+            end += if chars[end] == '\\' { 2 } else { 1 };
+        }
+        let content: String = chars[i + 1..end.min(chars.len())].iter().collect();
+        out.push(quote);
+        if end >= chars.len() {
+            out.push_str(&mask_value(&content));
+            break;
+        }
+        let before: String = chars[..i].iter().collect();
+        let after: String = chars[end + 1..].iter().collect();
+        if is_key_literal(&before, &content, &after) {
+            out.push_str(&content);
+        } else {
+            out.push_str(&mask_value(&content));
+        }
+        out.push(quote);
+        i = end + 1;
+    }
+    out
 }
 
 /// Mascara uma linha de conteúdo exposto: preserva a estrutura (chave, `=`/`:`) e oculta o valor.
@@ -199,6 +293,9 @@ fn mask_line(line: &str) -> String {
             }
         }
     }
+    // Código e dados (PHP, XML, SQL, JSON minificado): todo literal entre aspas que não é
+    // nome de campo é ocultado, seja qual for a forma da linha.
+    let line = mask_literals(line);
     // Linha sem par chave/valor: mascara tokens longos (prováveis chaves/tokens).
     let mut out = String::new();
     for word in line.split_inclusive(char::is_whitespace) {
@@ -306,6 +403,47 @@ mod leak_tests {
     }
 
     #[test]
+    fn code_config_and_dump_values_are_masked_but_keys_stay_visible() {
+        let exposed = concat!(
+            "<?php\n",
+            "define('DB_PASSWORD', 'S3nhaForte!');\n",
+            "$pass = 'hunter2';\n",
+            "$config['db_pass'] = \"outraSenha99\";\n",
+            "<add key=\"DbPassword\" value=\"Xml$ecret#1\" />\n",
+            "INSERT INTO users VALUES (1,'ana@exemplo.com','$2y$10$abcdefghijklmnopqrstuv');\n",
+            "{\"db\":{\"user\":\"root\",\"password\":\"jsonSecret42\"}}\n",
+            "'host' => 'db.interno', 'senha' => 'arraySecret7',\n",
+            "echo 'texto sem fechamento\n",
+        );
+        let preview = leak_sample(exposed.as_bytes()).unwrap();
+        for secret in [
+            "S3nhaForte!",
+            "hunter2",
+            "outraSenha99",
+            "Xml$ecret#1",
+            "ana@exemplo.com",
+            "abcdefghijklmnopqrstuv",
+            "jsonSecret42",
+            "arraySecret7",
+            "db.interno",
+            "texto sem fechamento",
+        ] {
+            assert!(!preview.contains(secret), "vazou {secret}:\n{preview}");
+        }
+        // Nomes de campo continuam visíveis para indicar o que vazou.
+        for key in [
+            "DB_PASSWORD",
+            "'db_pass'",
+            "DbPassword",
+            "\"password\"",
+            "'senha'",
+            "INSERT INTO users",
+        ] {
+            assert!(preview.contains(key), "esconderia {key}:\n{preview}");
+        }
+    }
+
+    #[test]
     fn masked_preview_reaches_storage_and_ipc_for_the_owner() {
         let mut finding = super::Finding::at(
             "test",
@@ -340,6 +478,10 @@ pub struct CheckResult {
     pub status: CheckStatus,
     pub reason: String,
     pub findings: Vec<Finding>,
+    /// `NotRun` por desenho (não se aplica a esta resposta ou foi omitido pela política),
+    /// e não por limite da execução. Não deixa a cobertura parcial.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_applicable: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -456,6 +598,34 @@ pub struct Scan {
     /// Índice de postura, calculado só quando a execução conclui. Ver `risk.rs`.
     #[serde(default)]
     pub risk: Option<crate::risk::RiskSummary>,
+    /// Redirecionamento que não foi seguido. A análise conclui com o que já foi observado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_redirect: Option<BlockedRedirect>,
+}
+
+/// Por que um redirecionamento não foi seguido.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RedirectBlock {
+    /// Outra origem (não canônica): exige nova autorização para esse endereço.
+    OtherOrigin,
+    /// Mesma origem, mas com parâmetros na URL ou fora do caminho autorizado.
+    OutOfScope,
+    /// Limite de saltos atingido.
+    Limit,
+    /// Orçamento de requisições esgotado.
+    Budget,
+    /// `Location` ausente ou inválido.
+    Invalid,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedRedirect {
+    /// Destino sem query nem fragmento (que podem carregar tokens).
+    pub to: Option<String>,
+    pub kind: RedirectBlock,
+    pub reason: String,
 }
 
 impl Scan {
@@ -498,6 +668,7 @@ impl Scan {
             )],
             error: None,
             risk: None,
+            blocked_redirect: None,
         }
     }
 }

@@ -4,7 +4,13 @@
 //! Como no restante do motor, nenhum corpo de resposta é armazenado: cada função lê um
 //! trecho limitado, compara com assinaturas fixas e guarda apenas o veredito.
 
-use crate::discovery::{check, read_for_check, scoped, send, text, BODY_LIMIT};
+use crate::discovery::{check, omitted, read_for_check, scoped, send, text, unmatched, BODY_LIMIT};
+
+/// Bundles JavaScript de SPAs passam fácil de 1 MiB; segredos podem estar em qualquer ponto.
+const BUNDLE_LIMIT: usize = 4 * 1024 * 1024;
+/// Source maps reais têm centenas de KB; a assinatura está no início e os segredos no
+/// `sourcesContent`, que é varrido no trecho lido.
+const SOURCE_MAP_LIMIT: usize = 2 * 1024 * 1024;
 use reqwest::{Client, Method};
 use scanner_core::*;
 use tokio_util::sync::CancellationToken;
@@ -101,12 +107,20 @@ pub fn listing_signature(body: &str) -> bool {
         || t.contains("[to parent directory]")
 }
 
-/// Reconhece um source map (JSON com `version`, `sources` e `mappings`).
+/// Reconhece um source map v3: objeto JSON que começa com `"version": 3` e traz o campo
+/// `mappings` (VLQ). Vite e esbuild põem `mappings` depois do `sourcesContent`, que pode ter
+/// megabytes; nesse caso o código-fonte embutido logo no início já comprova o mapa, sem
+/// depender de ler o arquivo inteiro. `sources` sozinho não basta.
 pub fn source_map_signature(body: &[u8]) -> bool {
-    let t = text(body);
-    // Um source map utilizável tem sempre `version` e o campo `mappings` (VLQ).
-    // `sources` sozinho não comprova um mapa; exigir `mappings` reduz falso-positivo.
-    !t.trim_start().starts_with('<') && t.contains("\"version\"") && t.contains("\"mappings\"")
+    let head = text(&body[..body.len().min(4096)]);
+    // Prefixo anti-XSSI opcional (`)]}'`), previsto na especificação.
+    let head = head.trim_start().trim_start_matches(")]}'");
+    let compact: String = head.chars().filter(|c| !c.is_whitespace()).collect();
+    if !compact.starts_with('{') || !compact.contains("\"version\":3") {
+        return false;
+    }
+    compact.contains("\"sourcescontent\":[\"")
+        || body.windows(10).any(|window| window == b"\"mappings\"")
 }
 
 /// Procura segredos embutidos no código-fonte original (`sourcesContent`) de um
@@ -175,13 +189,29 @@ pub async fn error_page(
                 Some(f),
             ));
         }
-        None => scan.checks.push(check(
-            id,
-            &target,
-            if complete { CheckStatus::Passed } else { CheckStatus::Error },
-            &format!("HTTP {status}; nenhuma assinatura de depuração observada. Leitura completa: {complete}."),
-            None,
-        )),
+        None => {
+            // Aqui um 5xx sem assinatura também é aprovação: a página de erro não vazou
+            // detalhes. Só limitação de taxa (429) fica inconclusiva.
+            let (verdict, reason) = if status == 429 {
+                (
+                    CheckStatus::Error,
+                    format!(
+                        "HTTP {status}; limitação de taxa no servidor, resultado inconclusivo."
+                    ),
+                )
+            } else {
+                let read = if complete {
+                    ""
+                } else {
+                    " (procurada no início da página)"
+                };
+                (
+                    CheckStatus::Passed,
+                    format!("HTTP {status}; nenhuma assinatura de depuração observada{read}."),
+                )
+            };
+            scan.checks.push(check(id, &target, verdict, &reason, None))
+        }
     }
     Ok(())
 }
@@ -245,20 +275,8 @@ pub async fn directory_listings(
                 Some(f),
             ));
         } else {
-            scan.checks.push(check(
-                id,
-                &target,
-                if body.complete && matches!(status, 200 | 401 | 403 | 404 | 410) {
-                    CheckStatus::Passed
-                } else {
-                    CheckStatus::Error
-                },
-                &format!(
-                    "HTTP {status}; nenhum índice observado. Leitura completa: {}.",
-                    body.complete
-                ),
-                None,
-            ));
+            let (verdict, reason) = unmatched(status, body.complete, "nenhum índice observado");
+            scan.checks.push(check(id, &target, verdict, &reason, None));
         }
     }
     Ok(())
@@ -296,15 +314,7 @@ pub async fn script_bundles(
             ));
             continue;
         }
-        let Some(body) = read_for_check(
-            scan,
-            id,
-            &target,
-            response,
-            crate::discovery::PAGE_LIMIT,
-            cancel,
-        )
-        .await?
+        let Some(body) = read_for_check(scan, id, &target, response, BUNDLE_LIMIT, cancel).await?
         else {
             continue;
         };
@@ -314,9 +324,17 @@ pub async fn script_bundles(
             vec![]
         };
         if matched.is_empty() {
-            scan.checks.push(check(id, &target,
-                if body.complete && matches!(status, 200 | 401 | 403 | 404 | 410) { CheckStatus::Passed } else { CheckStatus::Error },
-                &format!("HTTP {status}; nenhum padrão privado reconhecido no bundle. Leitura completa: {}.", body.complete), None));
+            // Aqui a leitura parcial pesa de verdade: um segredo pode estar depois do limite.
+            let (verdict, reason) = if status == 200 && !body.complete {
+                (
+                    CheckStatus::Error,
+                    "Bundle acima de 4 MiB: só o início foi analisado; cobertura parcial."
+                        .to_string(),
+                )
+            } else {
+                unmatched(status, true, "nenhum padrão privado reconhecido no bundle")
+            };
+            scan.checks.push(check(id, &target, verdict, &reason, None));
         } else {
             let evidence = matched
                 .iter()
@@ -364,12 +382,13 @@ pub async fn source_maps(
             continue;
         };
         let status = response.status().as_u16();
-        let Some(body) = read_for_check(scan, id, &target, response, BODY_LIMIT, cancel).await?
+        let Some(body) =
+            read_for_check(scan, id, &target, response, SOURCE_MAP_LIMIT, cancel).await?
         else {
             continue;
         };
-        // Mapa truncado sem leitura completa não confirma exposição.
-        let exposed = status == 200 && body.complete && source_map_signature(&body.bytes);
+        // A assinatura fica no início do JSON: mapas grandes (o caso comum) também confirmam.
+        let exposed = status == 200 && source_map_signature(&body.bytes);
         if exposed {
             let mut f = Finding::at(
                 id,
@@ -423,15 +442,31 @@ pub async fn source_maps(
                     "Possível segredo observado no sourcesContent.",
                     Some(sf),
                 ));
+            } else {
+                // Registro explícito: permite à comparação marcar o segredo como resolvido.
+                scan.checks.push(check(
+                    "exposure.source-map-secret",
+                    &target,
+                    if body.complete {
+                        CheckStatus::Passed
+                    } else {
+                        CheckStatus::Error
+                    },
+                    if body.complete {
+                        "Nenhum segredo reconhecido no sourcesContent."
+                    } else {
+                        "Source map acima de 2 MiB: só o início do sourcesContent foi analisado."
+                    },
+                    None,
+                ));
             }
         } else {
-            scan.checks.push(check(
-                id,
-                &target,
-                if body.complete && matches!(status, 200 | 401 | 403 | 404 | 410) { CheckStatus::Passed } else { CheckStatus::Error },
-                &format!("HTTP {status}; nenhuma assinatura de source map observada. Leitura completa: {}.", body.complete),
-                None,
-            ));
+            let (verdict, reason) = unmatched(
+                status,
+                body.complete,
+                "nenhuma assinatura de source map observada",
+            );
+            scan.checks.push(check(id, &target, verdict, &reason, None));
         }
     }
     Ok(())
@@ -447,10 +482,10 @@ pub async fn http_redirect(
     if cancel.is_cancelled() {
         return Err("cancelled".into());
     }
-    scan.checks.push(check(
-        "active.http-redirect", url, CheckStatus::NotRun,
+    scan.checks.push(omitted(
+        "active.http-redirect",
+        url,
         "HTTP usa outra origem/porta. Nenhuma conexão foi feita fora da allowlist; cadastre o endereço HTTP como alvo autorizado separado.",
-        None,
     ));
     Ok(())
 }
@@ -524,6 +559,17 @@ mod tests {
         // `sources` sem `mappings` não é um mapa utilizável comprovado.
         assert!(!source_map_signature(
             br#"{"version":3,"sources":["a.ts"]}"#
+        ));
+        // Mapa grande do Vite/esbuild lido só no início (mappings depois do sourcesContent).
+        let vite = format!(
+            "{{\"version\":3,\"file\":\"index.js\",\"sources\":[\"../src/main.ts\"],\"sourcesContent\":[\"{}",
+            "const x = 1;\\n".repeat(30_000)
+        );
+        assert!(vite.len() > 300_000);
+        assert!(source_map_signature(vite.as_bytes()));
+        // Webpack com espaços e prefixo anti-XSSI.
+        assert!(source_map_signature(
+            b")]}'\n{ \"version\": 3, \"file\": \"a.js\", \"mappings\": \"AAAA\", \"sources\": [] }"
         ));
     }
 

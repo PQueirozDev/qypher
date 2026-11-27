@@ -1,4 +1,4 @@
-use crate::{CheckStatus, Finding, Scan, ScanStatus};
+use crate::{CheckResult, CheckStatus, Finding, Scan, ScanStatus};
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -38,13 +38,35 @@ pub fn compare(before: &Scan, after: &Scan) -> Result<Comparison, String> {
     }
     for f in &before.findings {
         if !current.contains(&f.id) {
+            let ran =
+                |c: &CheckResult| matches!(c.status, CheckStatus::Passed | CheckStatus::Finding);
+            let direct = |c: &CheckResult| {
+                c.detector_id == f.detector_id
+                    && c.detector_version == f.detector_version
+                    && c.resource == f.location
+                    && ran(c)
+            };
+            // Checks que cobrem outros detectores no mesmo recurso.
+            let umbrella = |c: &CheckResult| {
+                c.resource == f.location
+                    && match f.detector_id.as_str() {
+                        // A análise do HTML registra um único check para todos os detectores
+                        // da página; sem versão por detector, só vale na mesma versão do motor.
+                        id if id.starts_with("page.") && id != "page.bundle-secret" => {
+                            c.detector_id == "page.content"
+                                && ran(c)
+                                && before.engine_version == after.engine_version
+                        }
+                        // Sem source map exposto, o segredo que estava nele não está mais.
+                        "exposure.source-map-secret" => {
+                            c.detector_id == "exposure.source-map"
+                                && c.status == CheckStatus::Passed
+                        }
+                        _ => false,
+                    }
+            };
             let covered = after.status == ScanStatus::Completed
-                && after.checks.iter().any(|c| {
-                    c.detector_id == f.detector_id
-                        && c.detector_version == f.detector_version
-                        && c.resource == f.location
-                        && matches!(c.status, CheckStatus::Passed | CheckStatus::Finding)
-                });
+                && after.checks.iter().any(|c| direct(c) || umbrella(c));
             if covered {
                 result.resolved.push(f.clone());
             } else {
@@ -104,6 +126,7 @@ mod tests {
             status: CheckStatus::Passed,
             reason: "covered".into(),
             findings: vec![],
+            not_applicable: false,
         });
         (before, after)
     }
@@ -153,5 +176,23 @@ mod tests {
         after.config.path_prefix = "/other".into();
         assert!(compare(&before, &after).is_err());
         assert!(compare(&before, &before).is_err());
+    }
+    #[test]
+    fn page_findings_resolve_through_the_html_analysis_check() {
+        let (mut before, mut after) = pair();
+        before.findings[0].detector_id = "page.sri".into();
+        after.checks[0].detector_id = "page.content".into();
+        let result = compare(&before, &after).unwrap();
+        assert_eq!(result.resolved.len(), 1, "mesma versão do motor");
+        // Outra versão do motor: as regras da página podem ter mudado, então não conclui.
+        after.engine_version = "9.9.9".into();
+        assert_eq!(compare(&before, &after).unwrap().inconclusive.len(), 1);
+        // O segredo no source map some quando o mapa deixa de ser publicado.
+        let (mut before, mut after) = pair();
+        before.findings[0].detector_id = "exposure.source-map-secret".into();
+        after.checks[0].detector_id = "exposure.source-map".into();
+        assert_eq!(compare(&before, &after).unwrap().resolved.len(), 1);
+        after.checks[0].status = CheckStatus::Finding;
+        assert_eq!(compare(&before, &after).unwrap().inconclusive.len(), 1);
     }
 }

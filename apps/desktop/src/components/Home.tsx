@@ -32,6 +32,15 @@ export function normalizeTarget(input: string): URL {
   return url;
 }
 
+function originOf(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 function issues(findings: Finding[]): FixIssue[] {
   return findings.map((f) => ({
     id: f.id,
@@ -158,10 +167,10 @@ export function Home({
   const visible = filter === 'all' ? findings : findings.filter((f) => f.severity === filter);
   const coverage = scan ? scanCoverage(scan) : null;
   const score = scan ? usableScore(scan) : null;
-  // Redirecionamento para outra origem: oferece reanalisar o endereço real.
-  const redirectTarget = !running
-    ? /redireciona para (https?:\/\/[^\s]+?)(?:[.,;]|\s|$)/.exec(scan?.error ?? '')?.[1]
-    : undefined;
+  // Redirecionamento para outra origem: oferece reanalisar o endereço real (campo estruturado
+  // do motor, em vez de interpretar o texto do erro).
+  const blocked = !running ? scan?.blockedRedirect : undefined;
+  const redirectTarget = blocked?.kind === 'other_origin' ? originOf(blocked.to) : undefined;
   const blockedReason = !native
     ? 'Abra o desktop para conectar o motor real. As ferramentas locais funcionam nesta prévia.'
     : !w.ready

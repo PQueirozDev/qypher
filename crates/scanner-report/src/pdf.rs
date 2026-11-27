@@ -5,15 +5,33 @@ use lopdf::{
 };
 
 // PDF base fonts with WinAnsi encoding avoid runtime fonts/network resources.
-fn ansi(text: &str) -> Vec<u8> {
-    text.chars()
-        .map(|c| match c {
-            '\u{2013}' | '\u{2014}' => b'-',
-            '\u{2022}' => b'*',
-            _ if (c as u32) <= 255 => c as u8,
-            _ => b'?',
-        })
-        .collect()
+// WinAnsi (CP1252) tem reticências, aspas curvas, travessões e marcadores em 0x80–0x9F;
+// símbolos fora dele viram equivalentes ASCII legíveis em vez de `?`.
+pub(crate) fn ansi(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{20AC}' => out.push(0x80),
+            '\u{2026}' => out.push(0x85),
+            '\u{2018}' => out.push(0x91),
+            '\u{2019}' => out.push(0x92),
+            '\u{201C}' => out.push(0x93),
+            '\u{201D}' => out.push(0x94),
+            '\u{2022}' => out.push(0x95),
+            '\u{2013}' => out.push(0x96),
+            '\u{2014}' => out.push(0x97),
+            '\u{2122}' => out.push(0x99),
+            '\u{2265}' => out.extend_from_slice(b">="),
+            '\u{2264}' => out.extend_from_slice(b"<="),
+            '\u{2192}' => out.extend_from_slice(b"->"),
+            '\u{2190}' => out.extend_from_slice(b"<-"),
+            '\u{2713}' | '\u{2714}' => out.push(b'v'),
+            '\u{26A0}' => out.push(b'!'),
+            _ if (c as u32) <= 255 => out.push(c as u8),
+            _ => out.push(b'?'),
+        }
+    }
+    out
 }
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![];

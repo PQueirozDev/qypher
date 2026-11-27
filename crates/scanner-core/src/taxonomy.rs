@@ -35,6 +35,7 @@ pub fn taxonomy(detector_id: &str) -> Option<Taxonomy> {
         }
         "tls.expiry" => t("CWE-324", A02),
         "tls.certificate" => t("CWE-326", A02),
+        "tls.invalid-certificate" => t("CWE-295", A02),
         "tls.legacy-version" | "tls.weak-cipher" => t("CWE-327", A02),
         "page.sri" => t("CWE-353", A08),
         "page.outdated-library" | "headers.outdated-software" => t("CWE-1104", A06),

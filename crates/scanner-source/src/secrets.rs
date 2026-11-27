@@ -145,7 +145,14 @@ pub fn analyze_line(
     number: usize,
     firebase_context: bool,
 ) -> Option<SourceFinding> {
-    if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+    // Arquivo .pem real: o cabeçalho fica sozinho na linha (o material vem nas seguintes).
+    // Dentro de uma linha de código, exige material de verdade depois do cabeçalho, para não
+    // acusar bibliotecas que só usam o cabeçalho como constante (jsencrypt, node-forge).
+    let trimmed = line.trim().trim_matches(['"', '\'', '`', ',', ';']);
+    let header_only = trimmed.len() <= 64
+        && trimmed.starts_with("-----BEGIN ")
+        && trimmed.ends_with("PRIVATE KEY-----");
+    if header_only || scanner_core::private_key_material(line) {
         return Some(credential(
             "possível chave privada",
             "leaks.private-key",

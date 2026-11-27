@@ -161,6 +161,9 @@ mod tests {
             assert!(address_allowed(ip.parse().unwrap(), true));
         }
         assert!(address_allowed("1.1.1.1".parse().unwrap(), false));
+        // Só 192.0.0.0/24 e 192.0.2.0/24 são reservados; WordPress.com usa 192.0.78.x.
+        assert!(address_allowed("192.0.78.9".parse().unwrap(), false));
+        assert!(!address_allowed("192.0.0.170".parse().unwrap(), true));
     }
     #[test]
     fn authorization_is_not_optional() {

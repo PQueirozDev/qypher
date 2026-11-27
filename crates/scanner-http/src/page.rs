@@ -199,7 +199,9 @@ pub fn secrets(body: &str) -> Vec<(&'static str, String, Severity)> {
             from = start + prefix.len();
         }
     }
-    if body.contains("-----BEGIN") && body.contains("PRIVATE KEY-----") {
+    // Exige material base64 depois do cabeçalho: bibliotecas de criptografia empacotadas
+    // (jsencrypt, node-forge) trazem só o cabeçalho e geravam achado Alto falso.
+    if scanner_core::private_key_material(body) {
         found.push((
             "chave privada PEM",
             "-----BEGIN … PRIVATE KEY-----".into(),
@@ -469,24 +471,33 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
         f
     };
 
-    let mut resources: Vec<(String, bool)> = vec![]; // (url, tem integrity)
+    // (url, tem integrity, é script)
+    let mut resources: Vec<(String, bool, bool)> = vec![];
     for tag in tags(body, &lower, "script") {
         if let Some(src) = attr(tag, "src") {
-            resources.push((src, attr(tag, "integrity").is_some_and(|v| !v.is_empty())));
+            resources.push((
+                src,
+                attr(tag, "integrity").is_some_and(|v| !v.is_empty()),
+                true,
+            ));
         }
     }
     for tag in tags(body, &lower, "link") {
         let rel = attr(tag, "rel").unwrap_or_default().to_ascii_lowercase();
         if rel.contains("stylesheet") {
             if let Some(href) = attr(tag, "href") {
-                resources.push((href, attr(tag, "integrity").is_some_and(|v| !v.is_empty())));
+                resources.push((
+                    href,
+                    attr(tag, "integrity").is_some_and(|v| !v.is_empty()),
+                    false,
+                ));
             }
         }
     }
 
     let mut no_sri = BTreeSet::new();
     let mut outdated = BTreeSet::new();
-    for (raw, integrity) in &resources {
+    for (raw, integrity, script) in &resources {
         let Ok(resolved) = page.join(raw.trim()) else {
             continue;
         };
@@ -497,6 +508,11 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             if let Some(host) = resolved.host_str() {
                 no_sri.insert(clean(host, 80));
             }
+        }
+        // As falhas catalogadas estão no JavaScript (ex.: tooltip do Bootstrap); o CSS da
+        // mesma versão não é vulnerável.
+        if !script {
+            continue;
         }
         if let Some((name, version, why)) = outdated_library(resolved.path()) {
             outdated.insert(format!("{name} {version} — {why}"));
@@ -536,6 +552,26 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             ("form", "action"),
         ] {
             for tag in tags(body, &lower, name) {
+                // `<link>` só carrega algo para estilos, ícones, manifest e pré-carregamento;
+                // canonical, alternate e profile (ex.: gmpg.org/xfn do WordPress) são só links.
+                if name == "link" {
+                    let rel = attr(tag, "rel").unwrap_or_default().to_ascii_lowercase();
+                    let fetched = rel.split_whitespace().any(|r| {
+                        matches!(
+                            r,
+                            "stylesheet"
+                                | "icon"
+                                | "apple-touch-icon"
+                                | "manifest"
+                                | "preload"
+                                | "modulepreload"
+                                | "prefetch"
+                        )
+                    });
+                    if !fetched {
+                        continue;
+                    }
+                }
                 if attr(tag, attribute)
                     .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("http://"))
                 {
@@ -811,5 +847,46 @@ mod tests {
             &page()
         )
         .is_empty());
+    }
+
+    #[test]
+    fn crypto_libraries_with_only_the_pem_header_are_not_private_keys() {
+        // Trecho no estilo do jsencrypt: o cabeçalho é constante, não há material de chave.
+        let library = r#"t="-----BEGIN RSA PRIVATE KEY-----\n";t+=e(this.getPrivateBaseKeyB64());t+="\n-----END RSA PRIVATE KEY-----""#;
+        assert!(secrets(library).is_empty());
+        let material = "A".repeat(80);
+        let leaked = format!(
+            r#"const k="-----BEGIN PRIVATE KEY-----\n{material}\n-----END PRIVATE KEY-----";"#
+        );
+        assert!(secrets(&leaked)
+            .iter()
+            .any(|(kind, _, _)| *kind == "chave privada PEM"));
+    }
+
+    #[test]
+    fn plain_links_are_not_mixed_content_and_css_is_not_a_vulnerable_script() {
+        let html = concat!(
+            "<html><head>",
+            "<link rel=\"profile\" href=\"http://gmpg.org/xfn/11\">",
+            "<link rel=\"canonical\" href=\"http://exemplo.com/\">",
+            "<link rel=\"stylesheet\" href=\"/css/bootstrap-3.3.7.min.css\">",
+            "</head></html>"
+        );
+        let findings = analyze(html, &page());
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.detector_id != "page.mixed-content"),
+            "{findings:?}"
+        );
+        assert!(findings
+            .iter()
+            .all(|f| f.detector_id != "page.outdated-library"));
+        // Estilo realmente carregado por HTTP continua sendo conteúdo misto.
+        let mixed = analyze(
+            "<html><link rel=\"stylesheet\" href=\"http://cdn.exemplo.com/a.css\"></html>",
+            &page(),
+        );
+        assert!(mixed.iter().any(|f| f.detector_id == "page.mixed-content"));
     }
 }

@@ -19,6 +19,29 @@ pub const PROBE_ORIGIN: &str = "https://qypher-probe.invalid";
 pub(crate) const BODY_LIMIT: usize = 8 * 1024;
 pub const PAGE_LIMIT: usize = 1024 * 1024;
 
+/// Veredito de uma sonda sem assinatura confirmada. As assinaturas ficam no início do
+/// conteúdo (magic bytes, primeiras linhas, título da página), então ler só o começo não
+/// torna o resultado inconclusivo: respostas 2xx, 3xx e 4xx mostram que o recurso não está
+/// exposto naquele caminho (inclusive o fallback HTML de SPAs, que responde 200 para tudo).
+/// Só erro do servidor (5xx) e limitação de taxa (429) ficam inconclusivos.
+pub(crate) fn unmatched(status: u16, complete: bool, observed: &str) -> (CheckStatus, String) {
+    if status == 429 || !(200..500).contains(&status) {
+        return (
+            CheckStatus::Error,
+            format!("HTTP {status}; erro ou limitação no servidor, resultado inconclusivo."),
+        );
+    }
+    let read = if complete {
+        ""
+    } else {
+        " (assinatura procurada no início do conteúdo)"
+    };
+    (
+        CheckStatus::Passed,
+        format!("HTTP {status}; {observed}{read}."),
+    )
+}
+
 pub struct Exposure {
     pub slug: &'static str,
     pub path: &'static str,
@@ -291,6 +314,16 @@ pub(crate) fn check(
         status,
         reason: reason.into(),
         findings: finding.into_iter().collect(),
+        not_applicable: false,
+    }
+}
+
+/// Verificação omitida por desenho (política de segurança ou escopo), não por limite da
+/// execução: não deixa a cobertura parcial.
+pub(crate) fn omitted(id: &str, resource: &Url, reason: &str) -> CheckResult {
+    CheckResult {
+        not_applicable: true,
+        ..check(id, resource, CheckStatus::NotRun, reason, None)
     }
 }
 
@@ -378,55 +411,85 @@ enum Fetched {
     Error,
 }
 
-/// Busca os caminhos planejados com no máximo `DISCOVERY_CONCURRENCY` conexões ao mesmo tempo.
-/// Preserva a ordem de `planned`. Não toca no `Scan` (os resultados são aplicados depois).
+/// Busca os caminhos planejados com no máximo `DISCOVERY_CONCURRENCY` conexões ao mesmo tempo,
+/// em janela deslizante: assim que um pedido termina o próximo começa (em lotes fixos, um
+/// caminho lento segurava os outros três). Preserva a ordem de `planned` no resultado e não
+/// toca no `Scan` (os resultados são aplicados depois).
 async fn fetch_concurrent(
     client: &Client,
     cancel: &CancellationToken,
     planned: &[(usize, Url)],
 ) -> Result<Vec<Fetched>, String> {
     let mut out: Vec<Option<Fetched>> = (0..planned.len()).map(|_| None).collect();
-    let indices: Vec<usize> = (0..planned.len()).collect();
-    for chunk in indices.chunks(DISCOVERY_CONCURRENCY) {
+    let mut queue = planned.iter().map(|(_, url)| url.clone()).enumerate();
+    let mut set = tokio::task::JoinSet::new();
+    let spawn = |set: &mut tokio::task::JoinSet<_>, idx: usize, url: Url| {
+        let client = client.clone();
+        let cancel = cancel.clone();
+        set.spawn(async move {
+            let sent = tokio::select! { biased;
+                _ = cancel.cancelled() => return (idx, None),
+                r = client.get(url).send() => r,
+            };
+            let fetched = match sent {
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    match read_limited(response, BODY_LIMIT, &cancel).await {
+                        Ok(body) => Fetched::Done { status, body },
+                        Err(_) => Fetched::Error,
+                    }
+                }
+                Err(_) => Fetched::Error,
+            };
+            (idx, Some(fetched))
+        });
+    };
+    for (idx, url) in queue.by_ref().take(DISCOVERY_CONCURRENCY) {
+        spawn(&mut set, idx, url);
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok((idx, result)) = joined {
+            match result {
+                Some(f) => out[idx] = Some(f),
+                None => return Err("cancelled".into()),
+            }
+        }
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
-        let mut set = tokio::task::JoinSet::new();
-        for &idx in chunk {
-            let url = planned[idx].1.clone();
-            let client = client.clone();
-            let cancel = cancel.clone();
-            set.spawn(async move {
-                let sent = tokio::select! { biased;
-                    _ = cancel.cancelled() => return (idx, None),
-                    r = client.get(url).send() => r,
-                };
-                let fetched = match sent {
-                    Ok(response) => {
-                        let status = response.status().as_u16();
-                        match read_limited(response, BODY_LIMIT, &cancel).await {
-                            Ok(body) => Fetched::Done { status, body },
-                            Err(_) => Fetched::Error,
-                        }
-                    }
-                    Err(_) => Fetched::Error,
-                };
-                (idx, Some(fetched))
-            });
-        }
-        while let Some(joined) = set.join_next().await {
-            if let Ok((idx, result)) = joined {
-                match result {
-                    Some(f) => out[idx] = Some(f),
-                    None => return Err("cancelled".into()),
-                }
-            }
+        if let Some((idx, url)) = queue.next() {
+            spawn(&mut set, idx, url);
         }
     }
     Ok(out
         .into_iter()
         .map(|o| o.unwrap_or(Fetched::Error))
         .collect())
+}
+
+/// Requisições dos testes ativos: duas reflexões de CORS, OPTIONS e TRACE.
+const ACTIVE_REQUESTS: usize = 4;
+
+/// Requisições das sondas que rodam depois do catálogo, reservadas antes de planejá-lo:
+/// página de erro, listagens de diretório, bundles e source maps (até 3 scripts cada),
+/// security.txt, robots.txt e sitemap.xml, e os testes ativos se foram autorizados.
+fn follow_up_requests(scripts: usize, active: bool) -> usize {
+    let scripts = scripts.min(3);
+    1 + probes::LISTING_DIRECTORIES.len()
+        + 2 * scripts
+        + 3
+        + if active { ACTIVE_REQUESTS } else { 0 }
+}
+
+/// Ordem de corte do catálogo quando falta orçamento: alta primeiro.
+fn severity_rank(severity: &Severity) -> u8 {
+    match severity {
+        Severity::High => 0,
+        Severity::Medium => 1,
+        Severity::Low => 2,
+        Severity::Info => 3,
+        Severity::Unrated => 4,
+    }
 }
 
 pub async fn exposures(
@@ -444,27 +507,39 @@ pub async fn exposures(
     );
     progress(scan);
     let catalog = catalog();
-    // Monta a fila: respeita escopo, pula o heapdump (NotRun) e o orçamento restante.
+    // Monta a fila: respeita escopo, pula o heapdump (NotRun) e reserva o orçamento das sondas
+    // que vêm depois (bundles, source maps, robots/sitemap/security.txt e testes ativos). Sem a
+    // reserva, um orçamento apertado era todo gasto aqui e as verificações de maior valor
+    // ficavam de fora. Se faltar espaço, o catálogo é cortado da menor para a maior severidade.
     let available = scan.config.max_requests.saturating_sub(scan.request_count) as usize;
-    let mut planned: Vec<(usize, Url)> = vec![];
+    let for_catalog =
+        available.saturating_sub(follow_up_requests(scripts.len(), scan.config.active_checks));
+    let mut candidates: Vec<(usize, Url)> = vec![];
     for (i, e) in catalog.iter().enumerate() {
         let id = format!("exposure.{}", e.slug);
         let Some(target) = scoped(base, &scan.config, e.path) else {
             continue;
         };
         if e.slug == "actuator-heapdump" {
-            scan.checks.push(check(&id, &target, CheckStatus::NotRun,
-                "GET pode gerar um dump de memória no servidor. A sonda foi omitida para evitar custo e coleta de conteúdo privado.", None));
+            scan.checks.push(omitted(&id, &target,
+                "GET pode gerar um dump de memória no servidor. A sonda foi omitida para evitar custo e coleta de conteúdo privado."));
             continue;
         }
-        if planned.len() < available {
+        candidates.push((i, target));
+    }
+    let mut ranked: Vec<usize> = (0..candidates.len()).collect();
+    ranked.sort_by_key(|&k| severity_rank(&catalog[candidates[k].0].severity));
+    let keep: std::collections::HashSet<usize> = ranked.into_iter().take(for_catalog).collect();
+    let mut planned: Vec<(usize, Url)> = vec![];
+    for (k, (i, target)) in candidates.into_iter().enumerate() {
+        if keep.contains(&k) {
             planned.push((i, target));
         } else {
             scan.checks.push(check(
-                &id,
+                &format!("exposure.{}", catalog[i].slug),
                 &target,
                 CheckStatus::NotRun,
-                "Orçamento de requisições esgotado.",
+                "Orçamento de requisições esgotado: caminho de menor severidade deixado de fora.",
                 None,
             ));
         }
@@ -494,10 +569,9 @@ pub async fn exposures(
                         Some(finding),
                     ));
                 } else {
-                    scan.checks.push(check(&id, target,
-                        if body.complete && matches!(status, 200 | 401 | 403 | 404 | 410) { CheckStatus::Passed } else { CheckStatus::Error },
-                        &format!("HTTP {status}; nenhuma assinatura observada neste conteúdo. Leitura completa: {}.", body.complete),
-                        None));
+                    let (verdict, reason) =
+                        unmatched(status, body.complete, "nenhuma assinatura observada");
+                    scan.checks.push(check(&id, target, verdict, &reason, None));
                 }
             }
             Fetched::Error => {

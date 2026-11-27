@@ -24,6 +24,18 @@ pub fn build(project: &Project, scan: &Scan, redact: bool) -> Report {
     }
     // Raw response bodies, cookie values and authorization headers never enter the model.
     if redact {
+        // O nome padrão do projeto é o hostname do alvo.
+        project.name = "[projeto ocultado]".into();
+        // Logs, erro e redirecionamento bloqueado podem citar origens (ex.: redirecionamento
+        // canônico seguido para https://www.<alvo>).
+        for entry in &mut scan.logs {
+            entry.message = scrub_urls(&entry.message);
+        }
+        scan.error = scan.error.as_deref().map(scrub_urls);
+        if let Some(blocked) = &mut scan.blocked_redirect {
+            blocked.to = blocked.to.as_ref().map(|_| "[URL ocultada]".into());
+            blocked.reason = scrub_urls(&blocked.reason);
+        }
         project.url = "[URL ocultada]".into();
         scan.config.url = "[URL ocultada]".into();
         scan.config.path_prefix = "[caminho ocultado]".into();
@@ -49,7 +61,7 @@ pub fn build(project: &Project, scan: &Scan, redact: bool) -> Report {
         }
     }
     let mut limitations = vec![
-        "Auditoria automatizada dentro da origem autorizada, um pedido por vez. Corpos de resposta são analisados em memória e nunca armazenados.".to_string(),
+        "Auditoria automatizada dentro da origem autorizada, com poucos pedidos simultâneos e orçamento limitado. Corpos de resposta são analisados em memória e nunca armazenados.".to_string(),
     ];
     limitations.push(if scan.config.discovery {
         "Exposição: lista fixa de arquivos e painéis conhecidos, validada por assinatura de conteúdo. Não há crawling nem força bruta de caminhos.".into()
@@ -87,6 +99,33 @@ pub fn build(project: &Project, scan: &Scan, redact: bool) -> Report {
         redacted: redact,
         limitations,
     }
+}
+
+/// Troca toda URL http(s) de um texto livre por um marcador (o restante é preservado).
+fn scrub_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = ["http://", "https://"]
+        .iter()
+        .filter_map(|scheme| rest.find(scheme))
+        .min()
+    {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')' | '"' | '\''))
+            .unwrap_or(tail.len());
+        // Ponto final de frase não faz parte da URL.
+        let end = if tail[..end].ends_with('.') {
+            end - 1
+        } else {
+            end
+        };
+        out.push_str("[URL ocultada]");
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn redact_finding(f: &mut Finding) {
@@ -167,15 +206,62 @@ mod tests {
         });
         build(&p, &s, true)
     }
+    fn fixture() -> (Project, Scan) {
+        let r = report();
+        let mut p = r.project;
+        p.name = "<script>alert(1)</script>".into();
+        p.url = "https://sensitive.example/app".into();
+        let mut s = r.scan;
+        s.config.url = p.url.clone();
+        s.log(
+            "redirect.canonical",
+            "Redirecionamento canônico seguido para https://www.sensitive.example (mesmo site).",
+            LogLevel::Info,
+        );
+        s.error = Some("O site redireciona para https://login.sensitive.example/sso, fora do endereço autorizado.".into());
+        s.blocked_redirect = Some(BlockedRedirect {
+            to: Some("https://login.sensitive.example/sso".into()),
+            kind: RedirectBlock::OtherOrigin,
+            reason: "O site redireciona para https://login.sensitive.example.".into(),
+        });
+        (p, s)
+    }
     #[test]
     fn reports_escape_and_redact() {
-        let r = report();
-        let html = String::from_utf8(html(&r)).unwrap();
-        assert!(!html.contains("<script>"));
-        assert!(html.contains("&lt;script&gt;"));
-        assert!(!String::from_utf8(json(&r).unwrap())
-            .unwrap()
-            .contains("sensitive.example"));
+        let (p, s) = fixture();
+        let plain = String::from_utf8(html(&build(&p, &s, false))).unwrap();
+        assert!(!plain.contains("<script>"));
+        assert!(plain.contains("&lt;script&gt;"));
+        let redacted = build(&p, &s, true);
+        let json = String::from_utf8(json(&redacted).unwrap()).unwrap();
+        let html = String::from_utf8(html(&redacted)).unwrap();
+        for text in [&json, &html] {
+            assert!(!text.contains("sensitive.example"), "{text}");
+            assert!(
+                !text.contains("alert(1)"),
+                "o nome do projeto é o hostname por padrão"
+            );
+        }
+        assert!(
+            json.contains("redirect.canonical"),
+            "o evento continua no log"
+        );
+        assert!(json.contains("[URL ocultada]"));
+    }
+    #[test]
+    fn urls_are_scrubbed_from_free_text() {
+        assert_eq!(
+            scrub_urls("Seguido para https://www.a.com/x. Fim; http://b.io, ok"),
+            "Seguido para [URL ocultada]. Fim; [URL ocultada], ok"
+        );
+        assert_eq!(scrub_urls("Timeout HTTP/TLS."), "Timeout HTTP/TLS.");
+    }
+    #[test]
+    fn pdf_text_keeps_common_punctuation() {
+        assert_eq!(
+            pdf::ansi("…“x”—≥ é"),
+            vec![0x85, 0x93, b'x', 0x94, 0x97, b'>', b'=', b' ', 0xE9]
+        );
     }
     #[test]
     fn pdf_is_parseable_and_has_pages() {
