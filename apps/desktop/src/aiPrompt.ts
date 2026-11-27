@@ -119,28 +119,33 @@ export function buildIssuePrompt(
   );
 }
 
+/**
+ * Achados do motor no formato do prompt de correção. Fonte única: havia três cópias e uma
+ * delas deixava de fora a classificação CWE/OWASP e os passos de verificação.
+ */
+export function findingIssues(findings: Finding[]): FixIssue[] {
+  return findings.map((finding) => ({
+    id: finding.id,
+    ruleId: finding.detectorId,
+    title: finding.title,
+    severity: finding.severity,
+    confidence: finding.confidence,
+    classification: finding.classification,
+    location: finding.location,
+    evidence: finding.evidence,
+    impact: finding.impact,
+    recommendation: finding.recommendation,
+    references: [...finding.references, finding.cwe ?? '', finding.owasp ?? ''].filter(Boolean),
+    verification: finding.verification,
+  }));
+}
+
 export function buildFixPrompt(
   target: string,
   findings: Finding[],
   assistant: FixAssistant = 'generic',
 ): string {
-  return buildIssuePrompt(
-    target,
-    findings.map((finding) => ({
-      id: finding.id,
-      ruleId: finding.detectorId,
-      title: finding.title,
-      severity: finding.severity,
-      confidence: finding.confidence,
-      classification: finding.classification,
-      location: finding.location,
-      evidence: finding.evidence,
-      impact: finding.impact,
-      recommendation: finding.recommendation,
-      references: [...finding.references, finding.cwe ?? '', finding.owasp ?? ''].filter(Boolean),
-    })),
-    assistant,
-  );
+  return buildIssuePrompt(target, findingIssues(findings), assistant);
 }
 
 export async function copyText(text: string): Promise<void> {

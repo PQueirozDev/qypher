@@ -16,14 +16,12 @@ import {
 } from 'lucide-react';
 import { copyText, safeLocation, sanitizeTechnicalText, type FixIssue } from '../aiPrompt';
 import { confidenceLabel, findingKind, kindLabel, type CoverageReason } from '../assessment';
-import { severityLabel, type Finding, type Scan, type Severity } from '../types';
+import { severityLabel, severityOrder, type Finding, type Scan, type Severity } from '../types';
 import { AiFixStudio } from './AiFixStudio';
 import { motionReduced } from '../appearance';
 
 // Telas de execução e resultado da análise rápida (página "analisar").
 // Toda informação exibida vem do motor; animações são só apresentação.
-
-export const severityOrder: Severity[] = ['high', 'medium', 'low', 'info', 'unrated'];
 
 function prefersStill() {
   return motionReduced();

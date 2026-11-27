@@ -19,30 +19,14 @@ import {
   scanCoverage,
   usableScore,
 } from '../assessment';
-import { copyText, safeLocation, sanitizeTechnicalText } from '../aiPrompt';
-import { date, severityLabel, type Finding, type Scan, type Severity } from '../types';
+import { copyText, findingIssues, safeLocation, sanitizeTechnicalText } from '../aiPrompt';
+import { date, severityLabel, severityOrder, type Finding, type Scan } from '../types';
 import type { Workspace } from '../useWorkspace';
 import { Empty, PageTitle, Panel, SeverityBadge, StatusBadge } from './ui';
 import { CodeView } from './CodeView';
 import { AiFixStudio } from './AiFixStudio';
 import { CoverageNotes } from './ScanResult';
 
-function fixIssues(findings: Finding[]) {
-  return findings.map((finding) => ({
-    id: finding.id,
-    ruleId: finding.detectorId,
-    title: finding.title,
-    severity: finding.severity,
-    confidence: finding.confidence,
-    classification: finding.classification,
-    location: finding.location,
-    evidence: finding.evidence,
-    impact: finding.impact,
-    recommendation: finding.recommendation,
-    references: finding.references,
-    verification: finding.verification,
-  }));
-}
 export function FindingList({ findings }: { findings: Finding[] }) {
   if (!findings.length)
     return (
@@ -95,7 +79,7 @@ export function FindingList({ findings }: { findings: Finding[] }) {
               </p>
             ))}
             <small>ID: {clean(finding.id)}</small>
-            <AiFixStudio context={finding.location} issues={fixIssues([finding])} />
+            <AiFixStudio context={finding.location} issues={findingIssues([finding])} />
           </div>
         </details>
       ))}
@@ -103,7 +87,6 @@ export function FindingList({ findings }: { findings: Finding[] }) {
   );
 }
 // Finding Inspector: lista selecionável à esquerda, detalhe completo (fixo ao rolar) à direita.
-const severityOrder: Severity[] = ['high', 'medium', 'low', 'info', 'unrated'];
 
 function EvidenceBlock({ text }: { text: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -271,7 +254,7 @@ export function FindingInspector({ findings }: { findings: Finding[] }) {
           </div>
         )}
         <small>ID: {clean(finding.id)}</small>
-        <AiFixStudio context={finding.location} issues={fixIssues([finding])} />
+        <AiFixStudio context={finding.location} issues={findingIssues([finding])} />
       </article>
     </div>
   );
@@ -636,7 +619,7 @@ export function Results({
                       <span>Gerar um prompt de correção para todos os {all.length} achados</span>
                       <ChevronDown size={16} />
                     </summary>
-                    <AiFixStudio context={scan.config.url} issues={fixIssues(all)} />
+                    <AiFixStudio context={scan.config.url} issues={findingIssues(all)} />
                   </details>
                 )}
               </>
@@ -644,12 +627,12 @@ export function Results({
             {tab === 'terminal' && (
               <Panel title="Eventos reais da execução">
                 <p className="padded muted-text">
-                  Use a busca e os filtros do terminal integrado para pesquisar ou copiar logs.
-                  Limpar a visualização preserva o histórico.
+                  Eventos registrados pelo motor nesta execução, na ordem em que aconteceram. Corpos
+                  de resposta e valores sensíveis nunca entram no log.
                 </p>
                 <div className="terminal" role="log" aria-label="Logs da execução">
                   {scan.logs.map((entry, index) => (
-                    <p key={`${entry.at}-${index}`} className={`log-${entry.level}`}>
+                    <p key={index} className={`log-${entry.level}`}>
                       <time title={entry.at}>[{entry.at.slice(11, 19)} UTC]</time>{' '}
                       {entry.level.toUpperCase()} <code>{sanitizeTechnicalText(entry.event)}</code>{' '}
                       {sanitizeTechnicalText(entry.message)}
@@ -695,15 +678,17 @@ function Coverage({ scan }: { scan: Scan }) {
                   <code>{safeLocation(check.resource)}</code>
                 </td>
                 <td>
-                  <span className={`coverage-${check.status}`}>
-                    {
-                      {
-                        passed: 'Sem achado observado',
-                        finding: 'Achado observado',
-                        not_run: 'Não executado',
-                        error: 'Erro / inconclusivo',
-                      }[check.status]
-                    }
+                  <span
+                    className={`coverage-${check.notApplicable ? 'not_applicable' : check.status}`}
+                  >
+                    {check.notApplicable
+                      ? 'Não se aplica'
+                      : {
+                          passed: 'Sem achado observado',
+                          finding: 'Achado observado',
+                          not_run: 'Não executado',
+                          error: 'Erro / inconclusivo',
+                        }[check.status]}
                   </span>
                 </td>
                 <td>{sanitizeTechnicalText(check.reason)}</td>
@@ -716,26 +701,45 @@ function Coverage({ scan }: { scan: Scan }) {
         )}
       </div>
       {scan.observations.map((observation, index) => (
-        <details className="observation" key={index}>
-          <summary>
-            HTTP {observation.status} · {observation.elapsedMs} ms · {safeLocation(observation.url)}
-            <ChevronDown size={16} />
-          </summary>
-          <CodeView
-            value={{
-              ...observation,
-              url: safeLocation(observation.url),
-              headers: Object.fromEntries(
-                Object.entries(observation.headers).map(([name, value]) => [
-                  name,
-                  sanitizeTechnicalText(value),
-                ]),
-              ),
-            }}
-            label={`response-${index + 1}.json`}
-          />
-        </details>
+        <ObservationDetails key={index} observation={observation} index={index} />
       ))}
     </Panel>
+  );
+}
+
+/**
+ * Resposta observada, com o JSON destacado montado só ao abrir: antes cada observação
+ * renderizava o CodeView (até 120 linhas destacadas) mesmo fechada, a cada evento de progresso.
+ */
+function ObservationDetails({
+  observation,
+  index,
+}: {
+  observation: Scan['observations'][number];
+  index: number;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="observation" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        HTTP {observation.status} · {observation.elapsedMs} ms · {safeLocation(observation.url)}
+        <ChevronDown size={16} />
+      </summary>
+      {open && (
+        <CodeView
+          value={{
+            ...observation,
+            url: safeLocation(observation.url),
+            headers: Object.fromEntries(
+              Object.entries(observation.headers).map(([name, value]) => [
+                name,
+                sanitizeTechnicalText(value),
+              ]),
+            ),
+          }}
+          label={`response-${index + 1}.json`}
+        />
+      )}
+    </details>
   );
 }

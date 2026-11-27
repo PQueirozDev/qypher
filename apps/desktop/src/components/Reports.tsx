@@ -144,7 +144,7 @@ export function Reports({
           ))}
         </div>
         <p className="padded muted-text">
-          A comparação entre auditorias fica na seção Scan history e ainda não é incorporada ao
+          A comparação entre auditorias fica na página histórico e ainda não é incorporada ao
           arquivo exportado.
         </p>
       </Panel>

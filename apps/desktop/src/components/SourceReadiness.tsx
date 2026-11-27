@@ -42,7 +42,7 @@ export function SourceReadiness({
   }
   return (
     <section className="source-readiness" aria-label="Verificação pré-deploy">
-      <h3>Pre-Deploy Security Check</h3>
+      <h3>Checagem de segurança pré-deploy</h3>
       <p>
         Revise bloqueios e cobertura da análise salva antes de publicar. Nenhum código é enviado,
         alterado ou implantado por essa verificação.

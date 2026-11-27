@@ -65,6 +65,16 @@ function Pagination({
   );
 }
 
+/** Estado de cada módulo do motor de código, em português (o motor envia o código). */
+const moduleStateLabel: Record<string, string> = {
+  completed: 'concluído',
+  partial: 'parcial',
+  not_run: 'não executado',
+  unavailable: 'indisponível',
+  alert: 'alerta',
+  error: 'erro',
+};
+
 export function SourceLab({ workspace: w }: { workspace: Workspace }) {
   const [target, setTarget] = useState<SourceTarget | null>(null);
   const [config, setConfig] = useState<SourceConfig>({ ...defaultSourceConfig });
@@ -240,7 +250,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
                 Selecionar repositório local
               </button>
               <div className="source-path">
-                <span>{target ? target.name : '// no directory selected'}</span>
+                <span>{target ? target.name : '// nenhuma pasta selecionada'}</span>
                 {target && <code>{target.path}</code>}
               </div>
               <small>
@@ -254,22 +264,22 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
               {[
                 {
                   key: 'sast' as const,
-                  name: 'Static code triage',
+                  name: 'Triagem estática de código',
                   description: 'Sinks e configurações inseguras; heurísticas lexicais.',
                 },
                 {
                   key: 'secrets' as const,
-                  name: 'Possible secrets',
+                  name: 'Possíveis segredos',
                   description: 'Padrões de credenciais e chaves; valores não persistidos.',
                 },
                 {
                   key: 'suspicious' as const,
-                  name: 'Suspicious code',
+                  name: 'Código suspeito',
                   description: 'Ofuscação, download + execução e indicadores de webshell.',
                 },
                 {
                   key: 'dependencies' as const,
-                  name: 'Dependency inventory',
+                  name: 'Inventário de dependências',
                   description: 'package-lock v2/v3, Cargo.lock e requirements com ==.',
                 },
               ].map((m) => (
@@ -318,7 +328,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
                 <span>
                   <strong>
                     ClamAV signature scan{' '}
-                    <em>{antivirus?.available ? 'AVAILABLE' : 'NOT INSTALLED'}</em>
+                    <em>{antivirus?.available ? 'DISPONÍVEL' : 'NÃO INSTALADO'}</em>
                   </strong>
                   <small>
                     {antivirus?.detail ?? 'Abra o desktop para consultar a instalação do ClamAV.'}
@@ -393,7 +403,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
               disabled={!native || !w.ready || !target || !config.authorized || busy || w.busy}
             >
               <Play size={13} />
-              {busy ? 'dispatching…' : 'Iniciar análise de código'}
+              {busy ? 'iniciando…' : 'Iniciar análise de código'}
               <ArrowRight size={14} />
             </button>
             {w.activeSource && (
@@ -435,19 +445,19 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
               <div className="source-counters">
                 <div>
                   <strong>{scan.stats.files}</strong>
-                  <span>files read</span>
+                  <span>arquivos lidos</span>
                 </div>
                 <div>
                   <strong>{(scan.stats.bytes / 1048576).toFixed(2)}</strong>
-                  <span>MiB read</span>
+                  <span>MiB lidos</span>
                 </div>
                 <div>
                   <strong>{scan.findings.length}</strong>
-                  <span>findings</span>
+                  <span>achados</span>
                 </div>
                 <div>
                   <strong>{scan.stats.skipped}</strong>
-                  <span>skipped</span>
+                  <span>ignorados</span>
                 </div>
               </div>
               {(scan.error ||
@@ -468,7 +478,9 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
                   <details key={m.id}>
                     <summary>
                       <code>{m.id}</code>
-                      <span className={`module-state state-${m.status}`}>{m.status}</span>
+                      <span className={`module-state state-${m.status}`}>
+                        {moduleStateLabel[m.status] ?? m.status}
+                      </span>
                     </summary>
                     <p>{m.detail}</p>
                   </details>
@@ -495,7 +507,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
                     setPage(1);
                   }}
                 >
-                  <option value="all">All modules</option>
+                  <option value="all">Todos os módulos</option>
                   {[
                     'sast',
                     'secrets',
@@ -599,7 +611,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
                 ))}
                 {!findings.length && (
                   <div className="journal-empty">
-                    <code>// no findings in current selection</code>
+                    <code>// nenhum achado na seleção atual</code>
                     <p>Ausência de achados não comprova ausência de vulnerabilidades ou malware.</p>
                   </div>
                 )}
@@ -623,15 +635,15 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
               />
               <details className="dependency-inventory">
                 <summary>
-                  Dependency inventory <span>{scan.dependencies.length} versions</span>
+                  Inventário de dependências <span>{scan.dependencies.length} versões</span>
                 </summary>
                 <div className="table-scroll">
                   <table>
                     <thead>
                       <tr>
-                        <th>Ecosystem</th>
-                        <th>Package</th>
-                        <th>Version / origem</th>
+                        <th>Ecossistema</th>
+                        <th>Pacote</th>
+                        <th>Versão / origem</th>
                       </tr>
                     </thead>
                     <tbody>

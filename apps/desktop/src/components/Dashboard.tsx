@@ -2,7 +2,7 @@
 import { ArrowRight, FileCode2, GitCompareArrows, Plus, ShieldCheck } from 'lucide-react';
 import { api, native } from '../api';
 import { elapsedSeconds, findingKind, scanCoverage, usableScore } from '../assessment';
-import { date, severityLabel, type Comparison, type Severity } from '../types';
+import { date, severityLabel, severityOrder, type Comparison } from '../types';
 import type { Workspace } from '../useWorkspace';
 import { StatusBadge } from './ui';
 import { gradeFor, useCountUp } from './ScanResult';
@@ -131,7 +131,7 @@ export function Dashboard({
             </div>
             {latest.findings.length > 0 && (
               <div className="dash-bar" aria-hidden="true">
-                {(['high', 'medium', 'low', 'info', 'unrated'] as Severity[]).map((severity, i) => {
+                {severityOrder.map((severity, i) => {
                   const n = latest.findings.filter((f) => f.severity === severity).length;
                   return n ? (
                     <i
@@ -144,7 +144,7 @@ export function Dashboard({
               </div>
             )}
             <div className="severity-overview">
-              {(['high', 'medium', 'low', 'info', 'unrated'] as Severity[]).map((severity) => (
+              {severityOrder.map((severity) => (
                 <span key={severity} className={`severity-count severity-${severity}`}>
                   {severityLabel[severity]}{' '}
                   <b>{latest.findings.filter((finding) => finding.severity === severity).length}</b>

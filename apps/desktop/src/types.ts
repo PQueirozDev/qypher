@@ -113,6 +113,8 @@ export interface Comparison {
   resolved: Finding[];
   inconclusive: Finding[];
 }
+/** Ordem de exibição e de priorização das severidades (fonte única). */
+export const severityOrder: Severity[] = ['high', 'medium', 'low', 'info', 'unrated'];
 export const severityLabel: Record<Severity, string> = {
   unrated: 'Não pontuada',
   high: 'Alta',

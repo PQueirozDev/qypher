@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { ArrowUpRight, ShieldCheck, X } from 'lucide-react';
+import { ShieldCheck, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { severityLabel, statusLabel, type ScanStatus, type Severity } from '../types';
 export function PageTitle({
@@ -83,28 +83,29 @@ export function StatusBadge({ value }: { value: ScanStatus }) {
     </span>
   );
 }
-export function ArrowButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
-  return (
-    <button className="text-button" onClick={onClick}>
-      {children}
-      <ArrowUpRight size={15} />
-    </button>
-  );
-}
 export function ConfirmDialog({
   title,
   children,
   onCancel,
   onConfirm,
+  confirmLabel = 'Excluir definitivamente',
 }: {
   title: string;
   children: ReactNode;
   onCancel: () => void;
   onConfirm: () => void;
+  confirmLabel?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    ref.current?.showModal();
+    const dialog = ref.current;
+    // Devolve o foco a quem abriu o diálogo: desmontar sem isso deixava o foco no <body>.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog?.showModal();
+    return () => {
+      if (dialog?.open) dialog.close();
+      if (opener?.isConnected) opener.focus();
+    };
   }, []);
   return (
     <dialog
@@ -127,7 +128,7 @@ export function ConfirmDialog({
           Cancelar
         </button>
         <button className="button danger" onClick={onConfirm}>
-          Excluir definitivamente
+          {confirmLabel}
         </button>
       </div>
     </dialog>

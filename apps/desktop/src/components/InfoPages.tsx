@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Accessibility, Check, Code2, Database, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { Code2, Database, LockKeyhole, ShieldCheck } from 'lucide-react';
 import { PageTitle, Panel } from './ui';
 import { MotionControls } from './MotionControls';
 import { BrowserIntegration } from './BrowserIntegration';
@@ -30,49 +30,6 @@ function StartupControl() {
         </span>
       </label>
     </div>
-  );
-}
-export function AccessibilityPage() {
-  return (
-    <>
-      <PageTitle
-        tag="MÓDULO INDEPENDENTE / ACESSIBILIDADE"
-        title="Módulo de acessibilidade"
-        description="A análise de acessibilidade é independente da classificação de segurança."
-      />
-      <Panel title="axe-core / WCAG 2.2" meta={<span className="badge">Planejado</span>}>
-        <div className="feature-explainer">
-          <div className="summary-icon">
-            <Accessibility size={36} />
-          </div>
-          <h2>Automação com limites claros.</h2>
-          <p>
-            Este MVP ainda não executa um navegador isolado ou o axe-core. Nenhum resultado de
-            contraste, semântica ou ARIA é apresentado como analisado.
-          </p>
-          <div className="roadmap-grid">
-            {[
-              'Contraste e nomes acessíveis',
-              'Imagens e textos alternativos',
-              'Labels, landmarks e headings',
-              'ARIA e navegação por teclado',
-            ].map((l) => (
-              <div key={l}>
-                <Check size={15} />
-                {l}
-              </div>
-            ))}
-          </div>
-          <div className="notice">
-            <ShieldCheck size={20} />
-            <p>
-              Testes automatizados cobrem apenas parte da WCAG. Revisão manual, leitor de tela e
-              testes com pessoas continuam necessários.
-            </p>
-          </div>
-        </div>
-      </Panel>
-    </>
   );
 }
 export function Settings() {
@@ -129,7 +86,7 @@ export function Settings() {
             movimento” do sistema é respeitada automaticamente.
           </p>
           <p className="muted-text">
-            Para excluir dados, use Projects ou Scan history. Relatórios exportados são arquivos
+            Para excluir dados, use Alvos ou histórico. Relatórios exportados são arquivos
             independentes e precisam ser removidos separadamente.
           </p>
         </div>

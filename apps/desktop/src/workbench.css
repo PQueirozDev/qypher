@@ -1449,6 +1449,13 @@ p {
 .state-alert {
   color: #f3b5c1;
 }
+/* Concluído e não executado eram indistinguíveis (mesma cor herdada). */
+.state-completed {
+  color: #93b5a4;
+}
+.state-not_run {
+  color: #8f8775;
+}
 .source-modules p {
   padding: 0 12px 10px;
   font-size: 10px;

@@ -1,10 +1,10 @@
 import { motionReduced } from '../appearance';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronUp, Terminal, Trash2 } from 'lucide-react';
 import { api, native } from '../api';
 import { sanitizeTechnicalText } from '../aiPrompt';
 import { usableScore } from '../assessment';
-import { severityLabel, type Severity } from '../types';
+import { severityLabel, severityOrder, type Severity } from '../types';
 import type { Workspace } from '../useWorkspace';
 import { APP_VERSION } from '../startup';
 import {
@@ -33,7 +33,6 @@ const severityClass: Record<Severity, string> = {
   info: 't-info',
   unrated: 't-muted',
 };
-const order: Severity[] = ['high', 'medium', 'low', 'info', 'unrated'];
 
 const BANNER = String.raw`
   ██████  ██    ██ ██████  ██   ██ ███████ ██████
@@ -165,7 +164,7 @@ export function TerminalMode({
     setScanId('');
     const score = usableScore(scan);
     const findings = [...scan.findings].sort(
-      (a, b) => order.indexOf(a.severity) - order.indexOf(b.severity),
+      (a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity),
     );
     push({ text: '' });
     if (scan.error) push({ text: `  ! ${sanitizeTechnicalText(scan.error)}`, cls: 't-warn' });
@@ -516,13 +515,20 @@ export function TerminalMode({
   }
 
   const engineOn = native && w.ready;
-  const body = (
-    <div className="tui-body" ref={bodyRef}>
-      {lines.map((l, i) => (
+  // O relógio (1 s) e o spinner (90 ms) re-renderizam o terminal o tempo todo, inclusive
+  // recolhido; memorizar as linhas evita reconstruir até 500 elementos a cada tique.
+  const lineElements = useMemo(
+    () =>
+      lines.map((l, i) => (
         <div key={i} className={`tui-line ${l.cls ?? ''}`}>
           {l.pre ? <pre>{l.text}</pre> : l.text}
         </div>
-      ))}
+      )),
+    [lines],
+  );
+  const body = (
+    <div className="tui-body" ref={bodyRef}>
+      {lineElements}
       <form className="tui-input" onSubmit={submit}>
         <span className="tui-ps">
           <span className="ps-user">qypher</span>

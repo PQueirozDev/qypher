@@ -1,4 +1,4 @@
-/* Painel (visão geral). As regras antigas viviam em theme.css, que não é carregado. */
+/* Painel (visão geral). */
 .security-dashboard {
   --d-surface: #080706;
   --d-surface-2: #0a0a08;

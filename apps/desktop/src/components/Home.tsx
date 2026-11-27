@@ -1,6 +1,6 @@
 ﻿import { useState, type FormEvent } from 'react';
 import { ChevronRight, Sparkles } from 'lucide-react';
-import { type FixIssue } from '../aiPrompt';
+import { findingIssues } from '../aiPrompt';
 import { scanCoverage, usableScore } from '../assessment';
 import { api, native } from '../api';
 import {
@@ -11,7 +11,7 @@ import {
   scopeLabel,
   scopePrefix,
 } from '../scanPresets';
-import { severityLabel, type Finding, type Severity } from '../types';
+import { severityLabel, severityOrder, type Severity } from '../types';
 import type { Workspace } from '../useWorkspace';
 import { AiFixStudio } from './AiFixStudio';
 import {
@@ -22,7 +22,6 @@ import {
   ResultSummary,
   RunningScan,
   SummaryAction,
-  severityOrder,
 } from './ScanResult';
 import { CodeAtmosphere } from './CodeAtmosphere';
 import { CodeView } from './CodeView';
@@ -48,23 +47,6 @@ function originOf(url: string | null | undefined): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-function issues(findings: Finding[]): FixIssue[] {
-  return findings.map((f) => ({
-    id: f.id,
-    ruleId: f.detectorId,
-    title: f.title,
-    severity: f.severity,
-    confidence: f.confidence,
-    classification: f.classification,
-    location: f.location,
-    evidence: f.evidence,
-    impact: f.impact,
-    recommendation: f.recommendation,
-    references: [...f.references, f.cwe ?? '', f.owasp ?? ''].filter(Boolean),
-    verification: f.verification,
-  }));
 }
 
 export function Home({
@@ -546,12 +528,12 @@ export function Home({
                     finding={finding}
                     index={index}
                     target={scan.config.url}
-                    issues={issues}
+                    issues={findingIssues}
                   />
                 ))}
               </section>
               <BulkFix count={findings.length}>
-                <AiFixStudio context={scan.config.url} issues={issues(findings)} />
+                <AiFixStudio context={scan.config.url} issues={findingIssues(findings)} />
               </BulkFix>
             </>
           ) : (
@@ -572,6 +554,7 @@ export function Home({
       {confirmPurge && (
         <ConfirmDialog
           title="Apagar as prévias desta análise?"
+          confirmLabel="Apagar prévias"
           onCancel={() => setConfirmPurge(false)}
           onConfirm={() => void purgeSamples()}
         >

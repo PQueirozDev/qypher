@@ -36,7 +36,7 @@ test.describe('terminal-first startup', () => {
 test('command palette dispatches real navigation without a system shell', async ({ page }) => {
   await page.goto('/');
   await page.keyboard.press('Control+k');
-  await expect(page.getByRole('dialog', { name: 'Command dispatch' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Comandos' })).toBeVisible();
   const search = page.getByLabel('Pesquisar comando');
   await search.fill('powershell -enc data');
   await expect(page.getByText('Nenhuma ação corresponde à busca.', { exact: true })).toBeVisible();
