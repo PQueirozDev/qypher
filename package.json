@@ -23,7 +23,8 @@
     "test:e2e": "playwright test",
     "lint": "eslint apps/desktop/src apps/showcase/main.js apps/showcase/vite.config.ts tests scripts extensions/browser/src --max-warnings 0",
     "format": "prettier --write apps/desktop/src docs *.md",
-    "check:rust": "cargo test && cargo clippy --all-targets -- -D warnings",
+    "check:rust": "cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings",
+    "check:version": "node scripts/check-version.mjs",
     "tauri": "tauri",
     "extension:build": "node scripts/build-extension.mjs"
   },

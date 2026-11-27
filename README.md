@@ -11,7 +11,7 @@
 - **Site:** https://qypher.pqueirozdev.com.br
 - **Repositório:** https://github.com/PQueirozDev/qypher
 
-> **Estado: em desenvolvimento (0.1.0), ainda sem release validada.** O website possui build e testes próprios; a validação de ponta a ponta do desktop, do PDF nativo e do instalador continua pendente. Nenhum resultado é simulado no produto. As simulações identificadas nesta página pertencem exclusivamente à apresentação do website.
+> **Estado: versões 0.1.x publicadas nas [Releases](https://github.com/PQueirozDev/qypher/releases), com atualização automática assinada.** Os instaladores ainda não têm assinatura de código, então o Windows e o macOS podem avisar na primeira execução. Nenhum resultado é simulado no produto. As simulações identificadas nesta página pertencem exclusivamente à apresentação do website.
 
 ![Website do Qypher com a identidade atual, radar HUD e arte ASCII](site/public/assets/website-desktop.png)
 
@@ -36,7 +36,7 @@ O terminal do website aceita somente `help`, `demo`, `clear` e `about`. É uma d
 A análise é feita sobre a resposta real do alvo, dentro do escopo autorizado — sem força bruta, sem exploração destrutiva e sem simular resultados.
 
 - **Exposição:** `.git`, `.env`, backups, dumps de banco, credenciais (AWS, npm, SSH), `.htpasswd`, painéis de debug e logs acessíveis. Exibe uma **prévia mascarada** do conteúdo vazado (chaves visíveis, valores parciais) para você avisar o responsável, sem guardar o segredo inteiro.
-- **HTTP/TLS:** HTTPS, validade e força do certificado, versões de TLS obsoletas, HSTS, software de servidor sem suporte e redirecionamento inseguro da porta 80.
+- **HTTP/TLS:** HTTPS, certificado inválido (expirado, autoassinado ou de outro nome), validade e força do certificado, versões de TLS obsoletas, HSTS e software de servidor sem suporte.
 - **Cabeçalhos:** força da CSP e do HSTS, clickjacking, cookies sem atributos seguros, CORS permissivo e divulgação de versões.
 - **Conteúdo da página:** bibliotecas JavaScript vulneráveis, scripts de terceiros sem verificação de integridade (SRI), conteúdo misto, formulários sem proteção CSRF, IPs internos e source maps públicos.
 - **Testes ativos não destrutivos:** reflexão de origem no CORS, métodos HTTP de escrita, TRACE e páginas de erro com rastro de pilha.
@@ -113,8 +113,8 @@ Outros comandos úteis:
 npm.cmd run dev              # só a interface no navegador (sem motor nativo)
 npm.cmd run build            # typecheck + build do frontend
 npm.cmd test                 # testes de frontend (Vitest)
-cargo test                   # testes do motor (Rust)
-cargo clippy --all-targets -- -D warnings
+npm.cmd run check:rust       # testes e clippy de todo o workspace Rust (inclui o app desktop)
+npm.cmd run check:version    # versões iguais em package.json, Cargo.toml e tauri.conf.json
 npm.cmd run desktop:build    # instalador por usuário (NSIS) em target/release/bundle/nsis/
 ```
 

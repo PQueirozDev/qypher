@@ -2,6 +2,10 @@ name: Quality
 on: [push, pull_request]
 permissions:
   contents: read
+# Um push novo na mesma branch/PR cancela a verificação anterior.
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   verify:
     strategy:
@@ -14,9 +18,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - name: Linux desktop prerequisites
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev build-essential
@@ -28,6 +34,7 @@ jobs:
           else
             npm install
           fi
+      - run: npm run check:version
       - run: npm run build
       - run: npm test
       - run: npm run test:schema

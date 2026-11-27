@@ -40,7 +40,7 @@ jobs:
         run: npm run desktop:build -- --bundles ${{ matrix.bundles }}
       - uses: actions/upload-artifact@v4
         with:
-          name: qypher-0.1.0-review-${{ matrix.os }}
+          name: qypher-review-${{ github.sha }}-${{ matrix.os }}
           path: |
             target/release/bundle/nsis/*setup.exe
             target/release/bundle/appimage/*.AppImage

@@ -30,6 +30,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
@@ -42,17 +43,22 @@ jobs:
         shell: bash
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
+      # Numa tag, a tag precisa ser v<versão>; manualmente, a tag é derivada da versão.
+      - name: Conferir versões
+        run: node scripts/check-version.mjs
       - name: Compilar e publicar instaladores
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Opcionais: habilitam a assinatura do atualizador automático quando definidos.
+          # Obrigatórias: createUpdaterArtifacts exige a assinatura do atualizador automático.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Qypher ${{ github.ref_name }}'
+          # __VERSION__ vem do tauri.conf.json: um disparo manual a partir da main não cria
+          # mais uma release chamada "main".
+          tagName: v__VERSION__
+          releaseName: 'Qypher v__VERSION__'
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

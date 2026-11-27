@@ -32,12 +32,12 @@ Aba do navegador ──(content script: resumo do DOM)──┐
 webRequest (somente leitura: cabeçalhos) ───────────┤
                                                      ▼
                        Service worker da extensão (MV3)
-                                                     │  chrome.runtime.connectNative
+                                                     │  chrome.runtime.sendNativeMessage (uma mensagem por análise)
                                                      ▼
-                  qypher-native-host (binário Rust, stdin/stdout)
-                                                     │  reaproveita scanner-core / scanner-http::analysis
+            qypher-desktop.exe em modo host (stdin/stdout, mesmo executável do app)
+                                                     │  scanner-http::passive (sem requisições novas)
                                                      ▼
-                     Detectores + banco local (scanner-storage)
+                  Detectores; o resultado volta para a extensão (nada é gravado no banco)
                                                      │
                      Painel lateral ◄── achados sanitizados
                      "Abrir no Qypher" ──► app desktop (tela Achados)
@@ -107,5 +107,5 @@ Interface:
 
 - Publicar na Chrome Web Store e no AMO (exige política de privacidade e o ID atribuído pela loja no `allowed_origins`).
 - Histórico unificado: gravar a análise passiva no banco local e exibi-la na tela Achados.
-- Remover os registros do host também na desinstalação (hoje: botão "Desativar" no app).
+- Remover os registros do host na desinstalação em Linux/macOS (no Windows o desinstalador já remove).
 - Fases 3 e 4 abaixo.

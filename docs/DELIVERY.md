@@ -1,5 +1,11 @@
 # Registro de desenvolvimento e validação
 
+## Incremento — 0.1.7 (não lançada): confiabilidade, precisão do motor e interface
+
+26/11/2026: rodada de melhorias guiada por uma revisão do código e pelos dados reais do banco local (uma análise falhava por redirecionamento de login com parâmetros; varreduras profundas esgotavam o orçamento antes das verificações mais valiosas; o Lab falhava acima de 64 KiB). O detalhe está no CHANGELOG.
+
+Validação: `cargo test --workspace` e `cargo clippy --workspace --all-targets -D warnings` (também com `debug-assertions` desligado, para o código só de release), Vitest e os 41 testes Playwright passaram no Windows. O app real abriu com perfil isolado (`QYPHER_PREVIEW_DATA_DIR`) até `snapshot_ready`, e um banco de versão futura passou a mostrar o diálogo de erro em vez de fechar em silêncio. O certificado expirado foi conferido contra `expired.badssl.com` (teste `--ignored`). Fechar a janela durante uma análise e o duplo clique na barra de título dependem de interação manual no app nativo.
+
 ## Incremento — vitrine separada e interface embarcada
 
 15/11/2026: foi implementada a apresentação local em `apps/showcase/`, separada da interface operacional do aplicativo. Há arte ASCII, recursos, FAQ responsivo e captura real do renderer em desenvolvimento (`public/interface.png`), com indicação de sua origem. A página não recebe alvos ou credenciais, não importa IPC e não executa scanners. O download permanece indisponível até existir uma release validada. `npm.cmd run site:dev` serve a vitrine em `http://127.0.0.1:1421/`; `npm.cmd run site:build` gera `apps/showcase/dist/`. A porta 1420 continua sendo somente a prévia de desenvolvimento da interface desktop. Nenhuma página foi publicada e o repositório do portfólio não foi alterado.

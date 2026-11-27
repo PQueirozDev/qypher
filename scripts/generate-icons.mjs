@@ -175,8 +175,9 @@ icns.write('ic09', 8);
 icns.writeUInt32BE(png512.length + 8, 12);
 writeFileSync(path.join(out, 'icon.icns'), Buffer.concat([icns, png512]));
 
-// Versões para o site: favicon e logo da marca.
-const site = path.join(root, 'site');
+// Versões para o site: favicon e logo da marca. Ficam em site/public/ (só o que está lá é
+// publicado pelo build do site; a cópia em site/ já sumiu do ar uma vez).
+const site = path.join(root, 'site', 'public');
 writeFileSync(path.join(site, 'favicon.png'), assets.get(128));
 writeFileSync(path.join(site, 'logo.png'), assets.get(256));
 

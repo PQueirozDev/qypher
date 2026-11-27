@@ -1,21 +1,28 @@
 # Atualização automática
 
 O Qypher usa o atualizador do Tauri. O aplicativo instalado verifica as releases do GitHub ao
-abrir e, quando há uma versão nova **assinada**, baixa e instala em segundo plano, reiniciando
-com a versão atualizada. Já está tudo configurado:
+abrir e, quando há uma versão nova **assinada**, baixa e confere a assinatura em segundo plano.
+A instalação **nunca interrompe o trabalho**: a barra de status mostra `vATUAL → vNOVA
+[reiniciar]`; a versão nova é instalada ao fechar o Qypher ou quando o usuário clica, e o botão
+fica bloqueado enquanto uma análise roda. Sem rede ou sem versão nova, nada aparece. Já está tudo
+configurado:
 
 - Par de chaves de assinatura **gerado**.
 - Chave **pública** embutida em `apps/desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
 - Endpoint apontando para as releases: `.../releases/latest/download/latest.json`.
-- Plugin `tauri-plugin-updater` registrado, com verificação em segundo plano no `setup` (apenas em build de release).
+- Plugin `tauri-plugin-updater` registrado, com verificação e download em segundo plano no `setup` (apenas em build de release); comandos `update_status` e `install_update` para a interface.
 - Secrets `TAURI_SIGNING_PRIVATE_KEY` e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` **configurados** no repositório; o workflow de release (`.github/workflows/release.yml`) os usa para assinar os artefatos do atualizador.
 
 ## Publicar uma versão (dispara o auto-update)
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+npm run check:version   # package.json, Cargo.toml e tauri.conf.json com a mesma versão
+git tag v0.1.7
+git push origin v0.1.7
 ```
+
+O workflow recusa uma tag que não corresponda à versão dos manifestos; disparado manualmente,
+usa `v<versão>` como tag.
 
 O GitHub Actions compila os instaladores das três plataformas, assina os artefatos do
 atualizador, gera o `latest.json` e cria uma **release em rascunho**. Revise e publique. A partir

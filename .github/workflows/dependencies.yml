@@ -14,8 +14,7 @@ jobs:
         with:
           node-version: 24
       - uses: dtolnay/rust-toolchain@stable
-      - run: npm install --ignore-scripts
+      - run: npm ci --ignore-scripts
       - run: npm audit --audit-level=high
-      - run: cargo generate-lockfile
       - run: cargo install cargo-audit --locked
       - run: cargo audit

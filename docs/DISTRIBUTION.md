@@ -12,9 +12,7 @@ Fonte oficial: [Windows Installer](https://v2.tauri.app/distribute/windows-insta
 
 ## Pipeline
 
-`.github/workflows/ci.yml` executa frontend, testes e compilação nos três SOs. `.github/workflows/packages.yml` é acionado manualmente e só envia artefatos privados da execução do GitHub Actions. Não cria release, tag, publicação ou assinatura automática. Após revisar os lockfiles e executar testes, o mantenedor pode baixar, validar e autorizar a publicação separadamente.
-
-O pipeline inicial usa `npm install` e Cargo sem `--locked` porque os lockfiles ainda não puderam ser resolvidos aqui. Isso está explicitamente marcado como bloqueador da primeira release. Após versioná-los, os workflows usam automaticamente `npm ci`/`--locked`.
+`.github/workflows/ci.yml` executa frontend, testes, compilação e a conferência de versões nos três SOs. `.github/workflows/release.yml` roda com uma tag `vX.Y.Z` (que precisa corresponder à versão dos manifestos): compila os instaladores, assina os artefatos do atualizador, gera o `latest.json` e cria uma release em **rascunho** para revisão. `.github/workflows/packages.yml` é acionado manualmente e só envia artefatos privados da execução, sem release. Os lockfiles são versionados e os workflows usam `npm ci`/`--locked`; a auditoria semanal confere o `Cargo.lock` publicado.
 
 ## Windows
 
@@ -28,4 +26,4 @@ Distribuição fora da App Store normalmente requer Developer ID, hardened runti
 
 ## Checklist de release
 
-Confirmar versão/licença/identificador, gerar e revisar lockfiles, executar CI + validação desktop manual, auditar dependências, abrir PDFs e verificar paginação, validar instalação/desinstalação no Windows 10/11, gerar checksums e SBOM, obter aprovação do mantenedor para assinatura e publicação. Atualizações automáticas estão fora do MVP.
+Confirmar versão/licença/identificador, gerar e revisar lockfiles, executar CI + validação desktop manual, auditar dependências, abrir PDFs e verificar paginação, validar instalação/desinstalação no Windows 10/11, gerar checksums e SBOM, obter aprovação do mantenedor para assinatura e publicação. A atualização automática assinada está descrita em [AUTO_UPDATE.md](AUTO_UPDATE.md).

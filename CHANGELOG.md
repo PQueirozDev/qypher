@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.7 — não lançada
+
+- **Análises que terminavam em falha agora concluem.** Um redirecionamento que não pode ser seguido (tela de login com `?next=`, outro site, fora do caminho) encerra com cobertura parcial e o motivo, e a busca por arquivos expostos ainda roda no site autorizado. Certificado inválido vira achado Alto com o motivo (expirado, autoassinado, nome errado).
+- **Varredura profunda completa:** 100 requisições em todos os pontos de entrada, com orçamento reservado para segredos em bundles JS, source maps, robots/sitemap/security.txt e testes ativos.
+- **Source maps reais passam a ser detectados** (antes só mapas com menos de 8 KiB); páginas 404 grandes e o fallback de SPAs deixam de aparecer como "erro".
+- **Escopo explícito:** link com caminho analisa o site inteiro por padrão, com opção "só este caminho", e o escopo aparece no texto de autorização. O terminal só liga testes ativos e rede local com `--ativo` e `--local`.
+- **Cobertura que explica:** o aviso de cobertura parcial só aparece quando algo deixou de rodar e lista os motivos.
+- **Privacidade:** a prévia do conteúdo exposto oculta valores em PHP, XML, SQL e JSON (antes só em `CHAVE=valor`); o relatório redigido oculta também o nome do projeto, URLs nos logs e o destino de redirecionamentos; botão para apagar as prévias guardadas.
+- **Menos falsos positivos:** chave privada em bibliotecas de criptografia, `<link rel="profile">` como conteúdo misto, CVE de JavaScript aplicado ao CSS, `Apache/2` tratado como 2.2, cabeçalhos avaliados em respostas de redirecionamento, `Vary` repetido. Sites do WordPress.com (192.0.x) voltam a ser analisáveis; tabela de fim de suporte atualizada (OpenSSL abaixo da 3.5, Python 3.10).
+- **Lab** funciona em páginas reais (antes falhava acima de 64 KiB).
+- **Atualização sem susto:** a versão nova é baixada em segundo plano e instalada ao fechar o app ou pelo botão na barra de status, nunca no meio de uma análise.
+- **Confiabilidade:** erro ao abrir o banco mostra uma mensagem em vez de o app não abrir; um registro danificado não esconde o histórico; uma falha interna não trava mais o app; fechar a janela durante uma análise cancela e encerra direito; duplo clique na barra de título maximiza.
+- **Interface:** a análise em andamento não some ao trocar de página; textos em inglês traduzidos; estilos antigos que alteravam os textos do app inteiro removidos (~2.500 linhas de CSS morto); terminal mais leve; foco devolvido ao fechar diálogos e a paleta.
+- **Projeto:** conferência automática de versão no CI e no release (tag derivada da versão), auditoria do `Cargo.lock` publicado, cache no CI.
+
 ## 0.1.6
 
 - Visual novo no app e no site, no estilo de um tiling window manager: fundo preto, janelas com borda e barra de título (`[~/findings]`), tudo em fonte monoespaçada, cantos retos, destaques em creme, títulos como prompt (`$ `) com cursor piscando, botões entre colchetes e barra de status com o modo `NORMAL` do vim. Cores roxas e azuis substituídas em todas as folhas de estilo.
