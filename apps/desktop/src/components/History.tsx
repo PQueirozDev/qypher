@@ -80,7 +80,9 @@ export function History({
                         </button>
                         <button
                           className="icon-button"
-                          disabled={!!w.active}
+                          // O motor tem um único slot de execução: código e Lab também bloqueiam.
+                          disabled={w.busy}
+                          title={w.busy ? 'Aguarde a execução em andamento terminar.' : undefined}
                           aria-label={`Excluir auditoria ${s.id.slice(0, 8)}`}
                           onClick={() => setRemove(s.id)}
                         >

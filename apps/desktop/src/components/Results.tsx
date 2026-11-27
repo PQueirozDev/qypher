@@ -25,6 +25,7 @@ import type { Workspace } from '../useWorkspace';
 import { Empty, PageTitle, Panel, SeverityBadge, StatusBadge } from './ui';
 import { CodeView } from './CodeView';
 import { AiFixStudio } from './AiFixStudio';
+import { CoverageNotes } from './ScanResult';
 
 function fixIssues(findings: Finding[]) {
   return findings.map((finding) => ({
@@ -445,7 +446,14 @@ export function Results({
           <div className="scan-selector">
             <label>
               Execução
-              <select value={scan.id} onChange={(event) => setCurrent(event.target.value)}>
+              <select
+                value={scan.id}
+                onChange={(event) => {
+                  // Filtros de outra execução ficavam ativos e invisíveis ("0 de N").
+                  setCurrent(event.target.value);
+                  resetFilters();
+                }}
+              >
                 {w.scans.map((item) => (
                   <option key={item.id} value={item.id}>
                     {w.projects.find((project) => project.id === item.config.projectId)?.name} ·{' '}
@@ -502,14 +510,17 @@ export function Results({
           {(scan.error || coverage?.partial) && (
             <div className="notice warning">
               <Shield size={18} />
-              <p>
-                <strong>Cobertura parcial ou inconclusiva</strong>
-                <br />
-                {sanitizeTechnicalText(
-                  scan.error ||
-                    'Há verificações não executadas ou com erro. O índice não representa garantia de segurança.',
-                )}
-              </p>
+              <div>
+                <p>
+                  <strong>Cobertura parcial ou inconclusiva</strong>
+                  <br />
+                  {sanitizeTechnicalText(
+                    scan.error ||
+                      'Parte das verificações não rodou. O índice vale só para o que foi verificado e não garante segurança.',
+                  )}
+                </p>
+                <CoverageNotes reasons={coverage?.reasons ?? []} limit={6} />
+              </div>
             </div>
           )}
           <div className="analysis-tabs" role="tablist" aria-label="Painéis da auditoria">
@@ -617,7 +628,7 @@ export function Results({
                     )}
                   </div>
                 </div>
-                <FindingInspector findings={findings} />
+                <FindingInspector key={scan.id} findings={findings} />
                 {!!all.length && (
                   <details className="rv-bulk">
                     <summary>

@@ -146,6 +146,24 @@ impl Store {
             .map_err(|_| "Auditoria não encontrada.".to_string())?;
         serde_json::from_str(&data).map_err(|e| e.to_string())
     }
+    /// Um projeto pelo id (antes os comandos carregavam o snapshot inteiro, com até 200
+    /// análises completas, só para achar o projeto).
+    pub fn project(&self, id: &str) -> Result<Project> {
+        self.0
+            .query_row(
+                "SELECT id,name,url,created_at FROM projects WHERE id=?1",
+                [id],
+                |r| {
+                    Ok(Project {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        url: r.get(2)?,
+                        created_at: r.get(3)?,
+                    })
+                },
+            )
+            .map_err(|_| "Projeto não encontrado.".to_string())
+    }
     pub fn snapshot(&self) -> Result<Snapshot> {
         let mut statement = self
             .0

@@ -153,20 +153,32 @@ test('quick and deep scans keep consent, network permission and path scope expli
   await page
     .locator('.hero-copy form')
     .screenshot({ path: 'test-results/scope-controls-unchecked.png', animations: 'disabled' });
+  // Link com caminho: o escopo aparece antes de iniciar (site inteiro por padrão) e a query
+  // removida é avisada em vez de sumir calada.
+  const wholeSite = page.getByRole('radio', { name: /site inteiro/ });
+  const pathOnly = page.getByRole('radio', { name: /só \/app/ });
+  await expect(wholeSite).toBeChecked();
+  await expect(page.getByText(/Parâmetros \(\?…\) e âncoras/)).toBeVisible();
+  await expect(page.locator('.t-consent')).toContainText('https://example.invalid (site inteiro)');
   await consent.press('Space');
   await expect(start).toBeEnabled();
   await start.click();
   let calls = await page.evaluate(() => JSON.parse(sessionStorage.getItem('test-starts') ?? '[]'));
   expect(calls[0].config).toMatchObject({
     url: 'https://example.invalid/app',
-    pathPrefix: '/app',
+    pathPrefix: '/',
     authorized: true,
     allowPrivate: false,
     discovery: false,
     activeChecks: false,
-    maxRequests: 3,
+    maxRequests: 5,
   });
   await expect(consent).not.toBeChecked();
+  await consent.check();
+  // Trocar o escopo pede nova autorização.
+  await pathOnly.check();
+  await expect(consent).not.toBeChecked();
+  await expect(page.locator('.t-consent')).toContainText('https://example.invalid/app');
   await consent.check();
   await page.getByLabel('Modo de análise').selectOption('deep');
   await expect(consent).not.toBeChecked();
@@ -187,7 +199,7 @@ test('quick and deep scans keep consent, network permission and path scope expli
     discovery: true,
     activeChecks: true,
     allowPrivate: true,
-    maxRequests: 60,
+    maxRequests: 100,
   });
 });
 

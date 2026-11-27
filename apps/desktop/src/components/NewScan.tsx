@@ -10,6 +10,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { api, native } from '../api';
+import { MAX_REQUESTS, SCAN_PRESETS } from '../scanPresets';
 import type { Workspace } from '../useWorkspace';
 import type { ScanConfig } from '../types';
 import { PageTitle, Panel, StatusBadge } from './ui';
@@ -46,10 +47,13 @@ export function NewScan({
     }));
   }
   // Fases profundas mudam o que será enviado ao alvo: exigem nova confirmação e mais orçamento.
+  // O orçamento sobe para o da varredura profunda (o antigo cálculo, ~40, deixava de fora
+  // bundles, source maps e robots/sitemap).
   function toggleDeep(key: 'discovery' | 'activeChecks', enabled: boolean) {
     setConfig((c) => {
       const next = { ...c, [key]: enabled, authorized: false };
-      const needed = 6 + (next.discovery ? 30 : 0) + (next.activeChecks ? 4 : 0);
+      const needed =
+        next.discovery || next.activeChecks ? SCAN_PRESETS.deep.maxRequests : c.maxRequests;
       return { ...next, maxRequests: enabled ? Math.max(c.maxRequests, needed) : c.maxRequests };
     });
   }
@@ -102,12 +106,16 @@ export function NewScan({
             ))}
           </div>
           <div className="terminal" role="log" aria-label="Logs do scanner">
-            {w.active.logs.map((l, i) => (
-              <p key={i}>
-                <span title={l.at}>{String(i + 1).padStart(2, '0')}</span>
-                {l.message}
-              </p>
-            ))}
+            {/* Só as últimas linhas: o log cresce a cada evento e era todo re-renderizado. */}
+            {w.active.logs.slice(-200).map((l, i, shown) => {
+              const index = w.active!.logs.length - shown.length + i;
+              return (
+                <p key={index}>
+                  <span title={l.at}>{String(index + 1).padStart(2, '0')}</span>
+                  {l.message}
+                </p>
+              );
+            })}
           </div>
           <button className="text-button" onClick={() => openScan(w.active!.id)}>
             Ver resultados parciais <ArrowRight size={16} />
@@ -264,7 +272,7 @@ export function NewScan({
                 <input
                   type="number"
                   min={1}
-                  max={60}
+                  max={MAX_REQUESTS}
                   required
                   value={config.maxRequests}
                   onChange={(e) => update('maxRequests', Number(e.target.value))}

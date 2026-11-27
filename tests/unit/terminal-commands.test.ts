@@ -14,6 +14,8 @@ describe('resolveCommand', () => {
     expect(resolveCommand('workspace')).toBe('unlock');
     expect(resolveCommand('gui')).toBe('unlock');
     expect(resolveCommand('limpar')).toBe('clear');
+    expect(resolveCommand('settings')).toBe('settings');
+    expect(resolveCommand('config')).toBe('settings');
   });
   it('é insensível a maiúsculas e mantém comandos desconhecidos', () => {
     expect(resolveCommand('HELP')).toBe('help');
@@ -23,11 +25,20 @@ describe('resolveCommand', () => {
 });
 
 describe('parseScanArgs', () => {
-  it('usa quick scan por padrão', () => {
+  it('usa quick scan por padrão, sem testes ativos nem rede local', () => {
     expect(parseScanArgs(['https://exemplo.com'])).toEqual({
       url: 'https://exemplo.com',
       deep: false,
+      active: false,
+      local: false,
+      pathOnly: false,
     });
+  });
+  it('só liga testes ativos, rede local e escopo de caminho com flag explícita', () => {
+    const args = parseScanArgs(['http://127.0.0.1:8877/app', '--deep', '--ativo', '--local']);
+    expect(args).toMatchObject({ deep: true, active: true, local: true, pathOnly: false });
+    expect(parseScanArgs(['https://x.com/app', '--caminho']).pathOnly).toBe(true);
+    expect(parseScanArgs(['https://x.com', '--deep']).active).toBe(false);
   });
   it('entende --mode deep e --deep/--profundo', () => {
     expect(parseScanArgs(['https://x.com', '--mode', 'deep']).deep).toBe(true);
@@ -39,7 +50,7 @@ describe('parseScanArgs', () => {
     expect(parseScanArgs(['https://x.com', '--quick']).deep).toBe(false);
   });
   it('não confunde o valor de --mode com o alvo', () => {
-    expect(parseScanArgs(['--mode', 'deep', 'https://x.com'])).toEqual({
+    expect(parseScanArgs(['--mode', 'deep', 'https://x.com'])).toMatchObject({
       url: 'https://x.com',
       deep: true,
     });

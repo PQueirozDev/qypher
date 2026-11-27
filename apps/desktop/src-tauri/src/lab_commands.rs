@@ -21,11 +21,8 @@ pub async fn start_lab(
     request.validate()?;
     let _guard = state.mutations.lock().await;
     let target = parse_target(&request.url).map_err(|e| e.to_string())?;
-    let projects = with_store(state.db.clone(), |store| Ok(store.snapshot()?.projects)).await?;
-    let project = projects
-        .iter()
-        .find(|project| project.id == request.project_id)
-        .ok_or("Projeto não encontrado.")?;
+    let project_id = request.project_id.clone();
+    let project = with_store(state.db.clone(), move |store| store.project(&project_id)).await?;
     let project_url = parse_target(&project.url).map_err(|e| e.to_string())?;
     if project_url.origin() != target.origin() {
         return Err("A origem do Lab deve coincidir com a origem autorizada do projeto.".into());

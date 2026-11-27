@@ -12,6 +12,9 @@ export function useWorkspace() {
   const [sourceScans, setSourceScans] = useState<SourceScan[]>([]);
   const [labRuns, setLabRuns] = useState<LabRun[]>([]);
   const [error, setError] = useState('');
+  // Análise HTTP acompanhada na tela inicial. Fica aqui (e não na página) para sobreviver à
+  // troca de página: antes, voltar no meio da análise mostrava o formulário vazio.
+  const [focusScanId, setFocusScanId] = useState('');
   const reconnect = useCallback(() => {
     setReady(false);
     setConnecting(true);
@@ -126,6 +129,8 @@ export function useWorkspace() {
     refresh,
     sourceScans,
     labRuns,
+    focusScanId,
+    setFocusScanId,
     activeLab: labRuns.find((run) => run.status === 'running'),
     activeSource: sourceScans.find((s) => s.status === 'running'),
     busy:

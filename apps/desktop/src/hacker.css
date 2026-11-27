@@ -142,6 +142,85 @@
   margin: 18px 0;
   justify-content: stretch;
 }
+/* Escopo do link com caminho: site inteiro (padrão) ou só o caminho colado. */
+.t-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--tty-border, #4c4534);
+  font: 11px/1.5 var(--t-mono);
+  color: var(--t-dim);
+  text-align: left;
+}
+.t-scope-label {
+  color: var(--t-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.t-scope-option {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+/* Rádio no mesmo acabamento dos checkboxes do tema (creme sobre preto). */
+.t-shell .t-scope-option input[type='radio'] {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #7e7768;
+  border-radius: 50%;
+  background: #090807;
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+.t-shell .t-scope-option input[type='radio']::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d8bc7a;
+  transform: scale(0);
+  transition: transform 120ms ease;
+}
+.t-shell .t-scope-option input[type='radio']:checked {
+  border-color: #e8d8b1;
+}
+.t-shell .t-scope-option input[type='radio']:checked::before {
+  transform: scale(1);
+}
+.t-shell .t-scope-option input[type='radio']:hover {
+  border-color: #eee1c4;
+}
+.t-shell .t-scope-option input[type='radio']:focus-visible {
+  outline: 2px solid #eee1c4;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-shell .t-scope-option input[type='radio'],
+  .t-shell .t-scope-option input[type='radio']::before {
+    transition: none;
+  }
+}
+.t-scope-option code {
+  color: var(--t-text);
+  overflow-wrap: anywhere;
+}
+.t-scope-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--t-faint);
+}
 .t-opt {
   display: flex;
   flex-direction: row;

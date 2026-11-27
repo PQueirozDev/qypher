@@ -1,12 +1,17 @@
 // Registro explícito de comandos do terminal (sem shell, sem execução arbitrária).
 // Separado da apresentação para permitir testes do interpretador.
 export const COMMANDS: { name: string; args?: string; hint: string }[] = [
-  { name: 'scan', args: '<url> [--mode quick|deep]', hint: 'varre um site autorizado' },
+  {
+    name: 'scan',
+    args: '<url> [--deep] [--ativo] [--local] [--caminho]',
+    hint: 'varre um site autorizado',
+  },
   { name: 'findings', hint: 'abre os achados no workspace' },
   { name: 'history', hint: 'lista as análises recentes' },
   { name: 'code', hint: 'análise de código local (workspace)' },
   { name: 'report', hint: 'abre os relatórios (workspace)' },
   { name: 'lab', hint: 'laboratório de contas fictícias (workspace)' },
+  { name: 'settings', hint: 'abre a configuração (workspace)' },
   { name: 'status', hint: 'estado real do aplicativo' },
   { name: 'version', hint: 'versão instalada' },
   { name: 'about', hint: 'sobre o Qypher' },
@@ -31,7 +36,9 @@ export const ALIASES: Record<string, string> = {
   sair: 'unlock',
   relatorios: 'report',
   relatórios: 'report',
-  settings: 'report',
+  config: 'settings',
+  configuracao: 'settings',
+  configuração: 'settings',
 };
 
 export const ALL_NAMES = [...COMMANDS.map((c) => c.name), ...Object.keys(ALIASES)];
@@ -42,8 +49,23 @@ export function resolveCommand(raw: string): string {
   return ALIASES[key] ?? key;
 }
 
-/** Lê os argumentos de `scan`: alvo e modo (quick por padrão). */
-export function parseScanArgs(rest: string[]): { url?: string; deep: boolean } {
+export interface ScanArgs {
+  url?: string;
+  deep: boolean;
+  /** Sondagens ativas não destrutivas (CORS, métodos): só com consentimento explícito. */
+  active: boolean;
+  /** Permite localhost e rede privada: só com consentimento explícito. */
+  local: boolean;
+  /** Só o caminho do link, em vez do site inteiro. */
+  pathOnly: boolean;
+}
+
+/**
+ * Lê os argumentos de `scan`: alvo e modo (quick por padrão). Testes ativos e rede local
+ * exigem flag própria, como as caixas de consentimento da interface gráfica; antes o
+ * terminal ligava os dois sozinho.
+ */
+export function parseScanArgs(rest: string[]): ScanArgs {
   const parts = rest.slice();
   let deep = false;
   const mi = parts.indexOf('--mode');
@@ -52,10 +74,17 @@ export function parseScanArgs(rest: string[]): { url?: string; deep: boolean } {
     deep = /deep|profund/i.test(v);
     parts.splice(mi, v ? 2 : 1);
   }
-  if (parts.some((a) => a === '--deep' || a === '--profundo')) deep = true;
-  if (parts.some((a) => a === '--quick' || a === '--rapido')) deep = false;
+  const has = (...flags: string[]) => parts.some((a) => flags.includes(a.toLowerCase()));
+  if (has('--deep', '--profundo')) deep = true;
+  if (has('--quick', '--rapido', '--rápido')) deep = false;
   const url = parts.find((a) => !a.startsWith('--'));
-  return { url, deep };
+  return {
+    url,
+    deep,
+    active: has('--ativo', '--active'),
+    local: has('--local', '--privado', '--private'),
+    pathOnly: has('--caminho', '--path'),
+  };
 }
 
 /** Sugestões de autocomplete para um prefixo (comando ainda sem argumentos). */

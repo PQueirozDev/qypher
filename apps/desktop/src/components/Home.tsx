@@ -3,7 +3,15 @@ import { ChevronRight, Sparkles } from 'lucide-react';
 import { type FixIssue } from '../aiPrompt';
 import { scanCoverage, usableScore } from '../assessment';
 import { api, native } from '../api';
-import { severityLabel, type Finding, type ScanConfig, type Severity } from '../types';
+import {
+  buildScanConfig,
+  hasPath,
+  projectForScope,
+  SCAN_PRESETS,
+  scopeLabel,
+  scopePrefix,
+} from '../scanPresets';
+import { severityLabel, type Finding, type Severity } from '../types';
 import type { Workspace } from '../useWorkspace';
 import { AiFixStudio } from './AiFixStudio';
 import {
@@ -18,6 +26,7 @@ import {
 } from './ScanResult';
 import { CodeAtmosphere } from './CodeAtmosphere';
 import { CodeView } from './CodeView';
+import { ConfirmDialog } from './ui';
 
 export function normalizeTarget(input: string): URL {
   const text = input.trim();
@@ -75,7 +84,10 @@ export function Home({
   const [activeChecks, setActiveChecks] = useState(false);
   const [allowPrivate, setAllowPrivate] = useState(false);
   const [authorized, setAuthorized] = useState(false);
-  const [scanId, setScanId] = useState('');
+  // Link com caminho (ex.: /login): por padrão o site inteiro, com o escopo visível.
+  const [wholeSite, setWholeSite] = useState(true);
+  const scanId = w.focusScanId;
+  const setScanId = w.setFocusScanId;
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState('');
   const [filter, setFilter] = useState<Severity | 'all'>('all');
@@ -94,29 +106,24 @@ export function Home({
     setFilter('all');
     try {
       const target = normalizeTarget(input);
-      let project = w.projects.find((item) => {
-        try {
-          return new URL(item.url).origin === target.origin;
-        } catch {
-          return false;
-        }
-      });
+      const prefix = scopePrefix(target, wholeSite);
+      let project = projectForScope(w.projects, target, prefix);
       if (!project) {
-        project = await api.createProject(target.hostname.slice(0, 80), `${target.origin}/`);
+        const name = prefix === '/' ? target.hostname : `${target.hostname}${prefix}`;
+        project = await api.createProject(
+          name.slice(0, 80),
+          `${target.origin}${prefix === '/' ? '/' : prefix}`,
+        );
         await w.refresh();
       }
-      const config: ScanConfig = {
+      const config = buildScanConfig({
         projectId: project.id,
-        url: `${target.origin}${target.pathname}`,
-        authorized: true,
+        target,
+        mode: deep ? 'deep' : 'quick',
+        wholeSite,
+        activeChecks,
         allowPrivate,
-        pathPrefix: target.pathname,
-        maxRequests: deep ? 60 : 3,
-        maxRedirects: 5,
-        timeoutSeconds: 10,
-        discovery: deep,
-        activeChecks: deep && activeChecks,
-      };
+      });
       setScanId(await api.startScan(config));
     } catch (error) {
       w.setError(String(error).replace(/^(TypeError|Error): /, ''));
@@ -142,6 +149,22 @@ export function Home({
         w.setError(String(error));
       }
   }
+  const [confirmPurge, setConfirmPurge] = useState(false);
+  async function purgeSamples() {
+    setConfirmPurge(false);
+    if (!scan) return;
+    try {
+      const removed = await api.purgeSamples(scan.id);
+      await w.refresh();
+      setMessage(
+        removed
+          ? `${removed} prévia(s) do conteúdo exposto apagada(s) do banco local.`
+          : 'nenhuma prévia guardada nesta análise.',
+      );
+    } catch (error) {
+      w.setError(String(error));
+    }
+  }
   function reset() {
     setScanId('');
     setInput('');
@@ -156,7 +179,8 @@ export function Home({
     setAuthorized(false);
     setFilter('all');
     setInput(url);
-    window.scrollTo?.({ top: 0, behavior: 'smooth' });
+    // Quem rola é o contêiner do workspace, não a janela.
+    document.querySelector('.t-main')?.scrollTo?.({ top: 0, behavior: 'smooth' });
   }
 
   const findings = scan
@@ -183,12 +207,15 @@ export function Home({
             ? 'Confirme sua autorização para este escopo.'
             : '';
   let configuredScope = 'Aguardando URL válida';
+  let parsedTarget: URL | null = null;
   try {
-    const target = normalizeTarget(input);
-    configuredScope = `${target.origin}${target.pathname}`;
+    parsedTarget = normalizeTarget(input);
+    configuredScope = scopeLabel(parsedTarget, wholeSite);
   } catch {
     /* No incomplete input is sent to the engine. */
   }
+  // Query e âncora nunca vão ao motor (podem carregar tokens): avisa em vez de sumir calado.
+  const strippedParts = parsedTarget !== null && /[?#]/.test(input);
 
   return (
     <div className="t-wrap">
@@ -249,6 +276,7 @@ export function Home({
                       onChange={(event) => {
                         setInput(event.target.value);
                         setAuthorized(false);
+                        setWholeSite(true);
                       }}
                       placeholder="seuprojeto.com.br"
                       spellCheck={false}
@@ -267,6 +295,49 @@ export function Home({
                       <ChevronRight size={15} />
                     </button>
                   </div>
+                  {parsedTarget && (hasPath(parsedTarget) || strippedParts) && (
+                    <div className="t-scope" role="group" aria-label="Escopo da análise">
+                      {hasPath(parsedTarget) && (
+                        <>
+                          <span className="t-scope-label">escopo</span>
+                          <label className="t-scope-option">
+                            <input
+                              type="radio"
+                              name="scope"
+                              checked={wholeSite}
+                              onChange={() => {
+                                setWholeSite(true);
+                                setAuthorized(false);
+                              }}
+                            />
+                            <span>
+                              site inteiro <code>{parsedTarget.origin}</code>
+                            </span>
+                          </label>
+                          <label className="t-scope-option">
+                            <input
+                              type="radio"
+                              name="scope"
+                              checked={!wholeSite}
+                              onChange={() => {
+                                setWholeSite(false);
+                                setAuthorized(false);
+                              }}
+                            />
+                            <span>
+                              só <code>{parsedTarget.pathname}</code>
+                            </span>
+                          </label>
+                        </>
+                      )}
+                      {strippedParts && (
+                        <p className="t-scope-note">
+                          Parâmetros (?…) e âncoras (#…) não são enviados: a análise usa só o
+                          endereço e o caminho.
+                        </p>
+                      )}
+                    </div>
+                  )}
                   <div className="t-opts">
                     <label className="t-opt">
                       Modo de análise
@@ -333,7 +404,8 @@ export function Home({
                     <span className="permission-copy">
                       <strong>Autorização de análise</strong>
                       <span>
-                        O site é meu ou tenho autorização explícita para o alvo, caminho e testes
+                        O site é meu ou tenho autorização explícita para{' '}
+                        {parsedTarget ? <code>{configuredScope}</code> : 'o alvo'} e os testes
                         selecionados.
                       </span>
                     </span>
@@ -359,9 +431,12 @@ export function Home({
                 <CodeView
                   label="scope.policy.json"
                   value={{
+                    target: parsedTarget
+                      ? `${parsedTarget.origin}${parsedTarget.pathname}`
+                      : configuredScope,
                     scope: configuredScope,
                     mode: deep ? 'deep' : 'quick',
-                    requestBudget: deep ? 60 : 3,
+                    requestBudget: SCAN_PRESETS[deep ? 'deep' : 'quick'].maxRequests,
                     activeChecks: deep && activeChecks,
                     privateNetwork: allowPrivate,
                     authorization: authorized,
@@ -482,12 +557,27 @@ export function Home({
           ) : (
             <CleanResult />
           )}
-          <ExportBar onSave={(format) => void save(format)} message={message} />
+          <ExportBar
+            onSave={(format) => void save(format)}
+            message={message}
+            samples={scan.findings.filter((finding) => finding.sample).length}
+            onPurge={() => setConfirmPurge(true)}
+          />
           <p className="rs-note">
             O índice resume apenas as verificações realizadas. Não é garantia de segurança nem
             substitui um teste de invasão manual.
           </p>
         </div>
+      )}
+      {confirmPurge && (
+        <ConfirmDialog
+          title="Apagar as prévias desta análise?"
+          onCancel={() => setConfirmPurge(false)}
+          onConfirm={() => void purgeSamples()}
+        >
+          As prévias mascaradas do conteúdo exposto saem do banco local. Os achados, a evidência e a
+          recomendação continuam; para ver o conteúdo de novo, rode outra análise.
+        </ConfirmDialog>
       )}
     </div>
   );

@@ -255,6 +255,34 @@
   font: 12px/16px var(--t-sans);
   color: var(--t-dim);
 }
+/* Motivos da cobertura parcial (agrupados, os mais frequentes primeiro). */
+.rs-coverage-notes {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font: 11.5px/1.45 var(--t-mono);
+  color: var(--t-dim);
+}
+.rs-coverage-notes li {
+  display: grid;
+  grid-template-columns: 3ch 1fr;
+  gap: 8px;
+  align-items: baseline;
+}
+.rs-coverage-notes b {
+  color: var(--t-amber);
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.rs-coverage-notes li[data-status='error'] b {
+  color: var(--t-faint);
+}
+.rs-coverage-notes span {
+  overflow-wrap: anywhere;
+}
 
 /* Botões da página */
 .rs-primary,

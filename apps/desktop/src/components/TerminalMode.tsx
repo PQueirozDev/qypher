@@ -4,15 +4,27 @@ import { ChevronDown, ChevronUp, Terminal, Trash2 } from 'lucide-react';
 import { api, native } from '../api';
 import { sanitizeTechnicalText } from '../aiPrompt';
 import { usableScore } from '../assessment';
-import { severityLabel, type ScanConfig, type Severity } from '../types';
+import { severityLabel, type Severity } from '../types';
 import type { Workspace } from '../useWorkspace';
 import { APP_VERSION } from '../startup';
-import { COMMANDS, resolveCommand, parseScanArgs, completions } from '../terminalCommands';
+import {
+  buildScanConfig,
+  isPrivateHost,
+  projectForScope,
+  scopeLabel,
+  scopePrefix,
+} from '../scanPresets';
+import {
+  COMMANDS,
+  resolveCommand,
+  parseScanArgs,
+  completions,
+  type ScanArgs,
+} from '../terminalCommands';
 import { normalizeTarget } from './Home';
 
 type Line = { text: string; cls?: string; pre?: boolean };
 const PROMPT = 'qypher@local:~$';
-const privateHost = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])/;
 const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const severityClass: Record<Severity, string> = {
   high: 't-bad',
@@ -57,7 +69,7 @@ export function TerminalMode({
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [histIndex, setHistIndex] = useState(-1);
-  const [pending, setPending] = useState<{ target: URL; deep: boolean } | null>(null);
+  const [pending, setPending] = useState<{ target: URL; args: ScanArgs } | null>(null);
   const [scanId, setScanId] = useState('');
   const [spin, setSpin] = useState(0);
   const [clock, setClock] = useState('');
@@ -207,37 +219,36 @@ export function TerminalMode({
   }, [scan?.logs.length, scan?.status]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  async function runScan(target: URL, deep: boolean) {
-    const origin = target.origin;
-    let project = w.projects.find((p) => {
-      try {
-        return new URL(p.url).origin === origin;
-      } catch {
-        return false;
-      }
-    });
+  async function runScan(target: URL, args: ScanArgs) {
+    const wholeSite = !args.pathOnly;
+    const prefix = scopePrefix(target, wholeSite);
+    let project = projectForScope(w.projects, target, prefix);
     if (!project) {
-      project = await api.createProject(target.hostname.slice(0, 80), `${origin}/`);
+      const name = prefix === '/' ? target.hostname : `${target.hostname}${prefix}`;
+      project = await api.createProject(
+        name.slice(0, 80),
+        `${target.origin}${prefix === '/' ? '/' : prefix}`,
+      );
       await w.refresh();
     }
-    const config: ScanConfig = {
+    // Mesma configuração da tela inicial: orçamento, escopo e consentimentos explícitos.
+    const config = buildScanConfig({
       projectId: project.id,
-      url: `${origin}${target.pathname}`,
-      authorized: true,
-      allowPrivate: privateHost.test(target.host),
-      pathPrefix: target.pathname,
-      maxRequests: deep ? 100 : 5,
-      maxRedirects: 5,
-      timeoutSeconds: 10,
-      discovery: deep,
-      activeChecks: deep,
-    };
+      target,
+      mode: args.deep ? 'deep' : 'quick',
+      wholeSite,
+      activeChecks: args.active,
+      allowPrivate: args.local,
+    });
     seenLogs.current = 0;
     push({
-      text: `  [+] varredura ${deep ? 'profunda' : 'rápida'} de ${origin}…`,
+      text: `  [+] varredura ${args.deep ? 'profunda' : 'rápida'} de ${scopeLabel(target, wholeSite)}…`,
       cls: 't-accent',
     });
-    setScanId(await api.startScan(config));
+    const id = await api.startScan(config);
+    setScanId(id);
+    // A tela inicial acompanha a mesma análise ao abrir o workspace.
+    w.setFocusScanId(id);
   }
 
   function openGui(page: string) {
@@ -270,14 +281,14 @@ export function TerminalMode({
     // Confirmação de autorização pendente.
     if (pending) {
       const yes = /^(s|sim|y|yes)$/i.test(line);
-      const { target, deep } = pending;
+      const { target, args } = pending;
       setPending(null);
       if (!yes) {
         push({ text: '  análise cancelada.', cls: 't-muted' });
         return;
       }
       try {
-        await runScan(target, deep);
+        await runScan(target, args);
       } catch (e) {
         push({ text: `  erro: ${String(e).replace(/^(TypeError|Error): /, '')}`, cls: 't-bad' });
       }
@@ -318,7 +329,15 @@ export function TerminalMode({
             text: `  motor      ${native && w.ready ? 'conectado' : 'desconectado — abra o app desktop'}`,
             cls: native && w.ready ? 't-ok' : 't-warn',
           },
-          { text: `  análise    ${running ? 'em execução' : 'ociosa'}` },
+          {
+            text: `  análise    ${
+              w.active
+                ? `em execução (${w.active.requestCount}/${w.active.config.maxRequests} requisições)`
+                : w.busy
+                  ? 'em execução (código ou lab)'
+                  : 'ociosa'
+            }`,
+          },
           { text: `  interface  ${locked ? 'terminal (bloqueada)' : 'workspace (desbloqueada)'}` },
           { text: `  análises   ${w.scans.length} no histórico local` },
           { text: `  versão     ${APP_VERSION} · local-first · sem telemetria`, cls: 't-dim' },
@@ -347,6 +366,9 @@ export function TerminalMode({
       case 'lab':
         openGui('lab');
         break;
+      case 'settings':
+        openGui('settings');
+        break;
       case 'history': {
         if (!w.scans.length) {
           push({ text: '  nenhuma análise no histórico.', cls: 't-muted' });
@@ -363,14 +385,29 @@ export function TerminalMode({
         push({ text: '' });
         break;
       }
-      case 'cancel':
-        if (running && scan) {
-          await api.cancelScan(scan.id).catch(() => {});
+      case 'cancel': {
+        // Vale também para a análise iniciada pela interface gráfica.
+        const target = running && scan ? scan : w.active;
+        if (!target) {
+          push({
+            text: w.busy
+              ? '  a execução ativa é de código ou lab: cancele pela tela correspondente.'
+              : '  nenhuma análise ativa.',
+            cls: 't-muted',
+          });
+          break;
+        }
+        try {
+          await api.cancelScan(target.id);
           push({ text: '  cancelamento solicitado.', cls: 't-warn' });
-        } else {
-          push({ text: '  nenhuma análise ativa.', cls: 't-muted' });
+        } catch (e) {
+          push({
+            text: `  não foi possível cancelar: ${String(e).replace(/^(TypeError|Error): /, '')}`,
+            cls: 't-bad',
+          });
         }
         break;
+      }
       case 'scan': {
         if (!native || !w.ready) {
           push({
@@ -379,23 +416,42 @@ export function TerminalMode({
           });
           break;
         }
-        if (running) {
-          push({ text: '  já existe uma análise em andamento.', cls: 't-warn' });
+        if (w.busy) {
+          push({ text: '  já existe uma execução em andamento.', cls: 't-warn' });
           break;
         }
-        // Parsing do modo: --mode quick|deep, --deep/--profundo, --quick/--rapido.
-        const { url: urlArg, deep } = parseScanArgs(rest);
-        if (!urlArg) {
-          push({ text: '  uso: scan <url> [--mode quick|deep]', cls: 't-muted' });
+        // Modo: --mode quick|deep, --deep/--profundo, --quick/--rapido. Consentimentos e
+        // escopo: --ativo, --local e --caminho (nunca ligados sozinhos).
+        const args = parseScanArgs(rest);
+        if (!args.url) {
+          push({
+            text: '  uso: scan <url> [--deep] [--ativo] [--local] [--caminho]',
+            cls: 't-muted',
+          });
           break;
         }
         try {
-          const target = normalizeTarget(urlArg);
-          setPending({ target, deep });
+          const target = normalizeTarget(args.url);
+          if (isPrivateHost(target.hostname) && !args.local) {
+            push(
+              { text: `  ${target.host} é um endereço local ou de rede privada.`, cls: 't-warn' },
+              { text: '  repita com --local para permitir esse acesso.', cls: 't-muted' },
+            );
+            break;
+          }
+          const active = args.deep && args.active;
+          setPending({ target, args: { ...args, active } });
           push(
             { text: '  QYPHER / AUTORIZAÇÃO DO ALVO', cls: 't-accent' },
-            { text: `  alvo:  ${target.origin}` },
-            { text: `  modo:  ${deep ? 'varredura profunda' : 'quick scan'}` },
+            { text: `  escopo: ${scopeLabel(target, !args.pathOnly)}` },
+            { text: `  modo:   ${args.deep ? 'varredura profunda' : 'quick scan'}` },
+            {
+              text: `  testes ativos: ${active ? 'sim (CORS e métodos, não destrutivos)' : 'não'}`,
+            },
+            { text: `  rede local:    ${args.local ? 'permitida' : 'não'}` },
+            ...(args.active && !args.deep
+              ? [{ text: '  --ativo só vale com --deep; ignorado.', cls: 't-muted' }]
+              : []),
             {
               text: '  Analise apenas sistemas seus ou que você tem autorização explícita para testar.',
               cls: 't-dim',

@@ -12,9 +12,10 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Trash2,
 } from 'lucide-react';
 import { copyText, safeLocation, sanitizeTechnicalText, type FixIssue } from '../aiPrompt';
-import { confidenceLabel, findingKind, kindLabel } from '../assessment';
+import { confidenceLabel, findingKind, kindLabel, type CoverageReason } from '../assessment';
 import { severityLabel, type Finding, type Scan, type Severity } from '../types';
 import { AiFixStudio } from './AiFixStudio';
 import { motionReduced } from '../appearance';
@@ -125,7 +126,12 @@ export function ResultSummary({
 }: {
   scan: Scan;
   score: number | null;
-  coverage: { executed: number; notRun: number; errors: number } | null;
+  coverage: {
+    executed: number;
+    notRun: number;
+    errors: number;
+    reasons?: CoverageReason[];
+  } | null;
   findings: Finding[];
   filter: Severity | 'all';
   onFilter: (value: Severity | 'all') => void;
@@ -141,7 +147,13 @@ export function ResultSummary({
       <div className="rs-summary-main">
         <div className="rs-summary-head">
           <span className="rs-kicker">
-            {scan.status === 'completed' ? 'análise concluída' : 'análise interrompida'}
+            {scan.status === 'completed'
+              ? coverage?.reasons?.length
+                ? 'análise concluída · cobertura parcial'
+                : 'análise concluída'
+              : scan.status === 'cancelled'
+                ? 'análise cancelada'
+                : 'análise interrompida'}
           </span>
           <h2>{score !== null ? gradeText[grade] : gradeText.none}</h2>
           <code title={safeLocation(scan.config.url)}>{safeLocation(scan.config.url)}</code>
@@ -194,9 +206,39 @@ export function ResultSummary({
         <p className="rs-coverage">
           {coverage?.notRun ?? 0} não executadas · {coverage?.errors ?? 0} erros
         </p>
+        <CoverageNotes reasons={coverage?.reasons ?? []} />
         {action}
       </div>
     </section>
+  );
+}
+
+/** Por que parte da cobertura ficou de fora (motivos agrupados, os mais frequentes primeiro). */
+export function CoverageNotes({
+  reasons,
+  limit = 4,
+}: {
+  reasons: CoverageReason[];
+  limit?: number;
+}) {
+  if (!reasons.length) return null;
+  const shown = reasons.slice(0, limit);
+  const hidden = reasons.slice(limit).reduce((sum, item) => sum + item.count, 0);
+  return (
+    <ul className="rs-coverage-notes" aria-label="Motivos da cobertura parcial">
+      {shown.map((item) => (
+        <li key={`${item.status}|${item.reason}`} data-status={item.status}>
+          <b>{item.count}</b>
+          <span>{sanitizeTechnicalText(item.reason, 240)}</span>
+        </li>
+      ))}
+      {hidden > 0 && (
+        <li className="rs-coverage-more">
+          <b>{hidden}</b>
+          <span>verificações por outros motivos (detalhes na página de achados)</span>
+        </li>
+      )}
+    </ul>
   );
 }
 
@@ -421,9 +463,14 @@ export function CleanResult() {
 export function ExportBar({
   onSave,
   message,
+  samples = 0,
+  onPurge,
 }: {
   onSave: (format: string) => void;
   message: string;
+  /** Prévias mascaradas de conteúdo exposto guardadas no banco local. */
+  samples?: number;
+  onPurge?: () => void;
 }) {
   return (
     <div className="rs-export">
@@ -434,6 +481,16 @@ export function ExportBar({
             <FileDown size={14} /> {format.toUpperCase()}
           </button>
         ))}
+        {onPurge && samples > 0 && (
+          <button
+            type="button"
+            className="rs-export-purge"
+            onClick={onPurge}
+            title="Remove do banco local as prévias mascaradas do conteúdo exposto; os achados continuam."
+          >
+            <Trash2 size={14} /> apagar prévias ({samples})
+          </button>
+        )}
       </div>
       {message && (
         <p role="status" className="rs-export-msg">
@@ -539,6 +596,8 @@ export function RunningScan({
         className="rs-log"
         ref={logRef}
         role="log"
+        // O passo atual (acima) já é anunciado; anunciar cada linha também duplicava a leitura.
+        aria-live="off"
         aria-label="Eventos da análise"
         onScroll={(event) => {
           const log = event.currentTarget;
@@ -552,8 +611,10 @@ export function RunningScan({
             {sanitizeTechnicalText(scan.config.url)}
           </span>
         </div>
-        {scan.logs.slice(-40).map((log, i) => (
-          <div className={`rs-log-line ${log.level}`} key={`${log.at}-${i}`}>
+        {scan.logs.slice(-40).map((log, i, shown) => (
+          // Chave pelo índice absoluto: com o índice da janela, depois de 40 eventos todas as
+          // linhas remontavam (e repetiam a animação) a cada evento novo.
+          <div className={`rs-log-line ${log.level}`} key={scan.logs.length - shown.length + i}>
             <time>{log.at.slice(11, 19)}</time>
             <span>{sanitizeTechnicalText(log.message)}</span>
           </div>

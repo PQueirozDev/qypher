@@ -60,7 +60,24 @@ describe('evidence and score presentation', () => {
       { ...check, findings: [] },
     ]);
     expect(usableScore(partial)).toBe(100);
-    expect(scanCoverage(partial)).toEqual({ executed: 1, notRun: 1, errors: 0, partial: true });
+    expect(scanCoverage(partial)).toMatchObject({
+      executed: 1,
+      notRun: 1,
+      errors: 0,
+      partial: true,
+    });
+    expect(scanCoverage(partial).reasons).toHaveLength(1);
+    // O que não se aplica por desenho não deixa a análise parcial nem vira motivo.
+    const byDesign = scan([
+      { ...check, status: 'passed', findings: [] },
+      { ...check, findings: [], notApplicable: true },
+    ]);
+    expect(scanCoverage(byDesign)).toMatchObject({
+      notRun: 0,
+      notApplicable: 1,
+      partial: false,
+      reasons: [],
+    });
   });
   it('never renders a legacy sample and escapes target markup', () => {
     const secret = 'legacy-secret-value-do-not-display';

@@ -162,17 +162,20 @@ async fn start_scan(
     let _guard = state.mutations.lock().await;
     let url = config.validate().map_err(|e| e.to_string())?;
     config.url = url.to_string();
-    let projects = with_store(state.db.clone(), |s| Ok(s.snapshot()?.projects)).await?;
-    let project = projects
-        .iter()
-        .find(|p| p.id == config.project_id)
-        .ok_or("Projeto não encontrado.")?;
-    if parse_target(&project.url)
-        .map_err(|e| e.to_string())?
-        .origin()
-        != url.origin()
-    {
+    let project_id = config.project_id.clone();
+    let project = with_store(state.db.clone(), move |s| s.project(&project_id)).await?;
+    let project_url = parse_target(&project.url).map_err(|e| e.to_string())?;
+    if project_url.origin() != url.origin() {
         return Err("A origem do alvo deve coincidir com a do projeto.".into());
+    }
+    // Mesma regra do Lab: o escopo da análise não pode ampliar o caminho cadastrado.
+    let registered = project_url.path().trim_end_matches('/');
+    let requested = config.path_prefix.trim_end_matches('/');
+    if !registered.is_empty()
+        && requested != registered
+        && !requested.starts_with(&format!("{registered}/"))
+    {
+        return Err("O escopo não pode ampliar o caminho cadastrado no projeto. Analise só esse caminho ou cadastre a raiz do site como projeto.".into());
     }
     let scan = Scan::new(config);
     let id = scan.id.clone();
@@ -303,12 +306,7 @@ async fn export_scan(
         if scan.status == ScanStatus::Running {
             return Err("Finalize a auditoria antes de exportar.".into());
         }
-        let p = s
-            .snapshot()?
-            .projects
-            .into_iter()
-            .find(|p| p.id == scan.config.project_id)
-            .ok_or("Projeto não encontrado.")?;
+        let p = s.project(&scan.config.project_id)?;
         Ok(scanner_report::build(&p, &scan, redact))
     })
     .await?;
