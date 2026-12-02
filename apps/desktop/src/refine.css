@@ -117,3 +117,152 @@ html .t-shell .posture-score span {
 html .t-shell .t-prompt input {
   font-size: 14px;
 }
+
+/* ===== Terminal do Qypher no visual do CLI: janela com barra de título, pixel art da
+   marca e saída colorida por trecho (severidade, progresso, prompt). ===== */
+html .t-shell .tui {
+  background: var(--t-bg);
+  padding: 24px;
+}
+html .t-shell .tui-win {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #3a352b;
+  background: #050504;
+}
+html .t-shell .tui-titlebar,
+html .t-shell .tui-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 20px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--t-dim);
+}
+html .t-shell .tui-titlebar {
+  height: 44px;
+  border-bottom: 1px solid var(--t-line);
+}
+html .t-shell .tui-foot {
+  height: 32px;
+  color: var(--t-faint);
+}
+html .t-shell .tui-foot > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+html .t-shell .tui-tag {
+  color: var(--t-violet);
+}
+html .t-shell .tui-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--t-violet);
+  font-weight: 600;
+  letter-spacing: 0.22em;
+}
+html .t-shell .tui-brand-mark {
+  width: 14px;
+  height: 17px;
+}
+html .t-shell .tui-body {
+  padding: 28px 36px 12px;
+  font-size: 15px;
+  line-height: 24px;
+}
+html .t-shell .tui-input input {
+  font-size: 15px;
+}
+html .t-shell .tui-ps .ps-user,
+html .t-shell .tui-ps .ps-at,
+html .t-shell .tui-ps .ps-path,
+html .t-shell .tui-line .t-ps {
+  color: var(--t-violet);
+  font-weight: 600;
+}
+html .t-shell .tui-line {
+  white-space: pre;
+  overflow-x: hidden;
+  text-overflow: ellipsis;
+}
+/* Cores por trecho (a linha inteira continua aceitando as mesmas classes). */
+html .t-shell .tui-line :is(.t-accent) {
+  color: var(--t-violet);
+  font-weight: 600;
+}
+html .t-shell .tui-line .t-ok {
+  color: var(--t-cyan);
+}
+html .t-shell .tui-line .t-warn {
+  color: var(--t-amber);
+}
+html .t-shell .tui-line .t-bad {
+  color: #ee6b4d;
+}
+html .t-shell .tui-line .t-low {
+  color: #d9c06a;
+}
+html .t-shell .tui-line .t-info {
+  color: var(--t-cyan);
+}
+html .t-shell .tui-line :is(.t-muted, .t-dim) {
+  color: var(--t-dim);
+}
+html .t-shell .tui-line .t-strong {
+  font-weight: 700;
+}
+html .t-shell .tui-progress .t-muted {
+  color: var(--t-faint);
+}
+/* Pixel art da marca no topo da sessão. */
+html .t-shell .tui-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 8px 0 4px;
+}
+html .t-shell .tui-banner-logo {
+  width: 224px;
+  height: 76px;
+}
+html .t-shell .tui-banner-tagline {
+  color: var(--t-text);
+  font-size: 15px;
+}
+/* Terminal acoplado: mesma barra de título do CLI. */
+html .t-shell .term-dock-tab .tui-tag {
+  font-weight: 400;
+}
+html .t-shell .term-dock-bar .tui-brand {
+  margin-right: 12px;
+}
+/* O campo do terminal é a própria linha de comando: sem caixa de formulário. */
+html .t-shell .tui-input input,
+html .t-shell .tui-input input:focus-visible {
+  border: 0;
+  background: none;
+  padding: 0;
+  min-height: 0;
+  box-shadow: none;
+  outline: none;
+  font-size: 15px;
+}
+html .t-shell .tui-line.t-accent {
+  font-weight: 600;
+}
+html .t-shell input::placeholder,
+html .t-shell textarea::placeholder {
+  font-size: 12px;
+}
+html .t-shell .tui-input input::placeholder {
+  font-size: 15px;
+  color: var(--t-faint);
+}

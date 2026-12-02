@@ -1,6 +1,7 @@
 import { motionReduced } from '../appearance';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { CaretDown, CaretUp, Terminal, Trash } from '@phosphor-icons/react';
+import { CaretDown, CaretUp, Trash } from '@phosphor-icons/react';
+import { PixelLogo, PixelMark } from './PixelLogo';
 import { api, native } from '../api';
 import { sanitizeTechnicalText } from '../aiPrompt';
 import { usableScore } from '../assessment';
@@ -23,7 +24,14 @@ import {
 } from '../terminalCommands';
 import { normalizeTarget } from './Home';
 
-type Line = { text: string; cls?: string; pre?: boolean };
+/** Linha do terminal: texto simples, trechos coloridos (`parts`) ou o banner em pixel art. */
+type Line = {
+  text: string;
+  cls?: string;
+  pre?: boolean;
+  parts?: { text: string; cls?: string }[];
+  kind?: 'banner';
+};
 const PROMPT = 'qypher@local:~$';
 const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const severityClass: Record<Severity, string> = {
@@ -33,14 +41,16 @@ const severityClass: Record<Severity, string> = {
   info: 't-info',
   unrated: 't-muted',
 };
-
-const BANNER = String.raw`
-  ██████  ██    ██ ██████  ██   ██ ███████ ██████
- ██    ██  ██  ██  ██   ██ ██   ██ ██      ██   ██
- ██    ██   ████   ██████  ███████ █████   ██████
- ██ ▄▄ ██    ██    ██      ██   ██ ██      ██   ██
-  ██████     ██    ██      ██   ██ ███████ ██   ██
-    ▀▀`;
+/** Eventos do motor que só repetem o que a linha de progresso já mostra. */
+const QUIET_EVENTS = new Set(['http.request', 'scan.created']);
+/** Caminho do achado (sem origem), para a coluna da tabela. */
+function findingPath(location: string): string {
+  try {
+    return new URL(location).pathname;
+  } catch {
+    return location;
+  }
+}
 
 const reduceMotion = () => motionReduced();
 
@@ -73,7 +83,6 @@ export function TerminalMode({
   const [spin, setSpin] = useState(0);
   const [clock, setClock] = useState('');
   const seenLogs = useRef(0);
-  const didBoot = useRef(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const scan = scanId ? w.scans.find((s) => s.id === scanId) : undefined;
@@ -84,38 +93,24 @@ export function TerminalMode({
 
   // Sequência de inicialização (apresentação da interface, não verificações do motor).
   useEffect(() => {
-    if (didBoot.current) return;
-    didBoot.current = true;
-    const seq: Line[] = isDock
-      ? [
-          { text: `qypher terminal · v${APP_VERSION} · sessão local`, cls: 't-accent' },
-          {
-            text: "mesmo motor da tela cheia · digite 'ajuda' · 'lock' abre em tela cheia",
-            cls: 't-muted',
-          },
-          { text: '' },
-        ]
-      : [
-          { text: BANNER, cls: 't-accent', pre: true },
-          { text: 'QYPHER SECURITY WORKSPACE', cls: 't-accent' },
-          { text: '━'.repeat(42), cls: 't-muted' },
-          { text: '[BOOT] inicializando ambiente…', cls: 't-muted' },
-          { text: '[ OK ] interface de terminal', cls: 't-ok' },
-          { text: '[ OK ] registro de comandos', cls: 't-ok' },
-          { text: '[ OK ] motor de ascii', cls: 't-ok' },
-          { text: '[ OK ] preparando workspace', cls: 't-ok' },
-          { text: '[ OK ] configuração local', cls: 't-ok' },
-          { text: '[ OK ] pronto', cls: 't-ok' },
-          { text: '' },
-          { text: `QYPHER v${APP_VERSION} · local-first · sem telemetria`, cls: 't-accent' },
-          { text: 'De VibeCoders para VibeCoders.', cls: 't-dim' },
-          { text: '' },
-          {
-            text: "digite 'ajuda' para ver os comandos · 'unlock' para abrir o workspace",
-            cls: 't-muted',
-          },
-          { text: '' },
-        ];
+    // Sem guarda de execução única: no StrictMode o efeito roda duas vezes e a limpeza do
+    // primeiro cancelava o intervalo, deixando a abertura em branco. Cada tique escreve a
+    // sequência até o ponto atual, então repetir o efeito não duplica linhas.
+    const hint = isDock
+      ? "mesmo motor da tela cheia · digite 'ajuda' · 'lock' abre em tela cheia"
+      : "digite 'ajuda' para ver os comandos · 'unlock' para abrir o workspace";
+    const seq: Line[] = [
+      ...(isDock ? [] : [{ text: '', kind: 'banner' as const }, { text: '' }]),
+      {
+        text: '',
+        parts: [
+          { text: `QYPHER v${APP_VERSION}`, cls: 't-accent' },
+          { text: ' · local-first · sem telemetria', cls: 't-dim' },
+        ],
+      },
+      { text: hint, cls: 't-muted' },
+      { text: '' },
+    ];
     if (reduceMotion()) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setLines(seq);
@@ -123,13 +118,12 @@ export function TerminalMode({
     }
     let i = 0;
     const id = setInterval(() => {
-      const item = seq[i];
-      if (!item) {
+      if (i >= seq.length) {
         clearInterval(id);
         return;
       }
-      setLines((old) => [...old, item]);
       i++;
+      setLines(seq.slice(0, i));
     }, 85);
     return () => clearInterval(id);
   }, [isDock]);
@@ -173,23 +167,81 @@ export function TerminalMode({
         text: `  ! redirecionamento não seguido: ${sanitizeTechnicalText(scan.blockedRedirect.reason)}`,
         cls: 't-warn',
       });
-    push({ text: `  ┌─ resultado ${id.slice(0, 8)} ${'─'.repeat(26)}`, cls: 't-muted' });
+    // Resumo da execução: requisições e duração, como no fim da barra de progresso.
+    const seconds = scan.finishedAt && Date.parse(scan.finishedAt) - Date.parse(scan.startedAt);
     push({
-      text: `  │ nota de postura: ${score ?? '—'}/100`,
-      cls: score !== null && score < 60 ? 't-bad' : 't-ok',
+      text: '',
+      parts: [
+        {
+          text: `  ${scan.status === 'completed' ? '✓' : '!'} `,
+          cls: scan.status === 'completed' ? 't-ok' : 't-warn',
+        },
+        {
+          text: `${String(scan.requestCount).padStart(3)}/${scan.config.maxRequests} requisições  `,
+        },
+        { text: '█'.repeat(30), cls: 't-accent' },
+        {
+          text: seconds ? `  ${(seconds / 1000).toFixed(1).replace('.', ',')} s` : '',
+          cls: 't-dim',
+        },
+      ],
+    });
+    const header = findings.length
+      ? `${findings.length} ${findings.length === 1 ? 'achado' : 'achados'}`
+      : 'nenhum achado';
+    push({
+      text: '',
+      parts: [
+        { text: '  ┌─ ', cls: 't-muted' },
+        { text: header, cls: 't-accent' },
+        {
+          text: ` ${'─'.repeat(Math.max(8, 52 - header.length))}  ${id.slice(0, 8)}`,
+          cls: 't-muted',
+        },
+      ],
     });
     if (!findings.length) {
-      push({ text: '  │ nenhuma fraqueza encontrada nas verificações executadas.', cls: 't-ok' });
-    } else {
-      push({ text: `  │ ${findings.length} achado(s):`, cls: 't-muted' });
-      findings.slice(0, 40).forEach((f) => {
-        push({
-          text: `  │   [${severityLabel[f.severity].toUpperCase().padEnd(5)}] ${sanitizeTechnicalText(f.title)}`,
-          cls: severityClass[f.severity],
-        });
+      push({
+        text: '',
+        parts: [
+          { text: '  │ ', cls: 't-muted' },
+          { text: 'nenhuma fraqueza nas verificações executadas.', cls: 't-ok' },
+        ],
       });
     }
-    push({ text: `  └${'─'.repeat(39)}`, cls: 't-muted' });
+    findings.slice(0, 40).forEach((f) => {
+      push({
+        text: '',
+        parts: [
+          { text: '  │ ', cls: 't-muted' },
+          {
+            text: severityLabel[f.severity].toUpperCase().padEnd(7),
+            cls: `${severityClass[f.severity]} t-strong`,
+          },
+          { text: sanitizeTechnicalText(f.title).padEnd(42) },
+          { text: findingPath(f.location), cls: 't-dim' },
+        ],
+      });
+    });
+    push({
+      text: '',
+      parts: [
+        { text: '  └─ ', cls: 't-muted' },
+        { text: 'índice de postura: ' },
+        {
+          text: score !== null ? `${scan.risk?.grade ?? ''} ` : '',
+          cls:
+            score === null
+              ? ''
+              : score >= 75
+                ? 't-ok t-strong'
+                : score >= 40
+                  ? 't-warn t-strong'
+                  : 't-bad t-strong',
+        },
+        { text: `${score ?? '—'}/100`, cls: 't-accent' },
+      ],
+    });
     push({
       text: "  'findings' abre os achados no workspace para evidências e correções.",
       cls: 't-muted',
@@ -205,10 +257,21 @@ export function TerminalMode({
     if (fresh.length) {
       seenLogs.current = scan.logs.length;
       push(
-        ...fresh.map((l) => ({
-          text: `  ${l.at.slice(11, 19)}  ${sanitizeTechnicalText(l.message)}`,
-          cls: l.level === 'warn' ? 't-warn' : l.level === 'error' ? 't-bad' : 't-muted',
-        })),
+        ...fresh
+          .filter((l) => !QUIET_EVENTS.has(l.event))
+          .map((l) => ({
+            text: '',
+            parts: [
+              {
+                text: l.level === 'info' ? '  ✓ ' : '  ! ',
+                cls: l.level === 'warn' ? 't-warn' : l.level === 'error' ? 't-bad' : 't-ok',
+              },
+              {
+                text: sanitizeTechnicalText(l.message),
+                cls: l.level === 'warn' ? 't-warn' : l.level === 'error' ? 't-bad' : undefined,
+              },
+            ],
+          })),
       );
     }
     if (scan.status !== 'running' && scanId) {
@@ -519,16 +582,53 @@ export function TerminalMode({
   // recolhido; memorizar as linhas evita reconstruir até 500 elementos a cada tique.
   const lineElements = useMemo(
     () =>
-      lines.map((l, i) => (
-        <div key={i} className={`tui-line ${l.cls ?? ''}`}>
-          {l.pre ? <pre>{l.text}</pre> : l.text}
-        </div>
-      )),
+      lines.map((l, i) =>
+        l.kind === 'banner' ? (
+          // Pixel art da marca (emblema em Q com o prompt >_ e "qypher" em fonte de pixels).
+          <div key={i} className="tui-banner">
+            <PixelLogo className="tui-banner-logo" />
+            <span className="tui-banner-tagline">De VibeCoders para VibeCoders.</span>
+          </div>
+        ) : (
+          <div key={i} className={`tui-line ${l.cls ?? ''}`}>
+            {l.pre ? (
+              <pre>{l.text}</pre>
+            ) : l.parts ? (
+              l.parts.map((p, j) => (
+                <span key={j} className={p.cls}>
+                  {p.text}
+                </span>
+              ))
+            ) : l.text.startsWith(`${PROMPT} `) ? (
+              <>
+                <span className="t-ps">{PROMPT}</span>
+                {l.text.slice(PROMPT.length)}
+              </>
+            ) : (
+              l.text
+            )}
+          </div>
+        ),
+      ),
     [lines],
   );
+  // Linha viva da execução: requisições usadas e barra de progresso, como no CLI.
+  const active = running ? scan : undefined;
+  const progress = active
+    ? Math.min(1, active.requestCount / Math.max(1, active.config.maxRequests))
+    : 0;
+  const filled = Math.round(progress * 30);
   const body = (
     <div className="tui-body" ref={bodyRef}>
       {lineElements}
+      {active && (
+        <div className="tui-line tui-progress" aria-live="off">
+          <span className="t-accent">{`  ${SPIN[spin % SPIN.length]} `}</span>
+          {`${String(active.requestCount).padStart(3)}/${active.config.maxRequests} requisições  `}
+          <span className="t-accent">{'█'.repeat(filled)}</span>
+          <span className="t-muted">{'░'.repeat(30 - filled)}</span>
+        </div>
+      )}
       <form className="tui-input" onSubmit={submit}>
         <span className="tui-ps">
           <span className="ps-user">qypher</span>
@@ -560,18 +660,21 @@ export function TerminalMode({
       >
         <div className="term-dock-bar">
           <button className="term-dock-tab" onClick={onToggle} aria-expanded={!collapsed}>
-            <Terminal size={13} />
-            <b>terminal</b>
+            <span className="tui-tag">[~/qypher]</span>
+            <span className="term-dock-host">qypher@local</span>
             <span className={`hud-dot ${engineOn ? 'on' : ''}`} />
             <span className="term-dock-state">{engineOn ? 'local' : 'sem ipc'}</span>
           </button>
-          <span className="term-dock-host">qypher@local</span>
           {running && (
             <span className="term-dock-run">
               {SPIN[spin % SPIN.length]} {scan?.requestCount}/{scan?.config.maxRequests}
             </span>
           )}
           <span className="term-dock-spacer" />
+          <span className="tui-brand" aria-hidden="true">
+            <PixelMark className="tui-brand-mark" />
+            QYPHER CLI
+          </span>
           <span className="term-dock-clock">{clock}</span>
           <button
             className="icon-button"
@@ -598,35 +701,32 @@ export function TerminalMode({
 
   return (
     <div className="tui" onClick={() => inputRef.current?.focus()}>
-      <div className="tui-scan" aria-hidden="true" />
-      <div className="tui-hud" aria-hidden="true">
-        <b className="hud-tag">QYPHER</b>
-        <span className="hud-sep">//</span>
-        <span className="hud-host">qypher@local</span>
-        <span className="hud-pill">
-          node <b>v{APP_VERSION}</b>
-        </span>
-        <span className="hud-pill">local-first</span>
-        <span className="hud-pill">sem telemetria</span>
-        <span className="hud-spacer" />
-        <span className="hud-pill">
-          <span className={`hud-dot ${engineOn ? 'on' : ''}`} />
-          {engineOn ? 'motor online' : 'motor offline'}
-        </span>
-        <span className="hud-clock">{clock}</span>
-      </div>
-      {body}
-      <div className="tui-status">
-        <span>{engineOn ? '● motor conectado' : '○ motor desconectado'}</span>
-        <span>
-          {running
-            ? `${SPIN[spin % SPIN.length]} analisando… ${scan?.requestCount}/${scan?.config.maxRequests}`
-            : locked
-              ? 'terminal · bloqueado'
-              : 'pronto'}
-          {!running && <span className="tui-cursor" aria-hidden="true" />}
-        </span>
-        <span>help · scan · findings · unlock</span>
+      {/* Uma janela de terminal com barra de título, como o CLI do Qypher. */}
+      <div className="tui-win">
+        <div className="tui-titlebar">
+          <span>
+            <span className="tui-tag">[~/qypher]</span> qypher@local
+          </span>
+          <span className="tui-brand" aria-hidden="true">
+            <PixelMark className="tui-brand-mark" />
+            QYPHER CLI
+          </span>
+        </div>
+        {body}
+        <div className="tui-foot">
+          <span>
+            <span className={`hud-dot ${engineOn ? 'on' : ''}`} />
+            {engineOn ? 'motor conectado' : 'motor desconectado'}
+          </span>
+          <span>
+            {running
+              ? `analisando · ${scan?.requestCount}/${scan?.config.maxRequests}`
+              : locked
+                ? 'terminal · bloqueado'
+                : 'pronto'}
+          </span>
+          <span>{clock}</span>
+        </div>
       </div>
     </div>
   );
