@@ -1,5 +1,5 @@
 ﻿import { useState, type FormEvent } from 'react';
-import { ChevronRight, Sparkles } from 'lucide-react';
+import { CaretRight, Sparkle } from '@phosphor-icons/react';
 import { findingIssues } from '../aiPrompt';
 import { scanCoverage, usableScore } from '../assessment';
 import { api, native } from '../api';
@@ -211,7 +211,7 @@ export function Home({
                 <span className="hero-session-dot" />
               </div>
               <span className="t-tag">
-                <Sparkles size={12} /> análise autorizada · sem telemetria
+                <Sparkle size={12} /> análise autorizada · sem telemetria
               </span>
               <h1>
                 Você cria com IA.
@@ -219,8 +219,8 @@ export function Home({
                 <span className="b">Proteja o que constrói.</span>
               </h1>
               <p>
-                Você cria com IA. O Qypher ajuda a proteger. Revise configurações observadas,
-                evidências sanitizadas e caminhos de correção no seu próprio projeto.
+                O Qypher encontra arquivos expostos, cabeçalhos fracos e segredos vazados no seu
+                site, mostra a evidência e explica como corrigir. Tudo roda no seu computador.
               </p>
               <div className="hero-tabs" role="tablist" aria-label="Painéis da análise">
                 {(
@@ -274,7 +274,7 @@ export function Home({
                       }
                     >
                       {starting ? 'iniciando…' : 'analisar'}
-                      <ChevronRight size={15} />
+                      <CaretRight size={15} />
                     </button>
                   </div>
                   {parsedTarget && (hasPath(parsedTarget) || strippedParts) && (
@@ -465,7 +465,7 @@ export function Home({
               <strong>auditoria HTTP</strong>
               <small>Escopo, limites e verificações públicas.</small>
             </span>
-            <ChevronRight size={15} />
+            <CaretRight size={15} />
           </button>
           <button onClick={() => navigate('source')}>
             <span className="workflow-index">02 /</span>
@@ -473,7 +473,7 @@ export function Home({
               <strong>code & leak hunter</strong>
               <small>Código, segredos e dependências locais.</small>
             </span>
-            <ChevronRight size={15} />
+            <CaretRight size={15} />
           </button>
           <button onClick={() => navigate('lab')}>
             <span className="workflow-index">03 /</span>
@@ -481,7 +481,7 @@ export function Home({
               <strong>laboratório</strong>
               <small>Contas de teste. Evidências reproduzíveis.</small>
             </span>
-            <ChevronRight size={15} />
+            <CaretRight size={15} />
           </button>
         </section>
       )}

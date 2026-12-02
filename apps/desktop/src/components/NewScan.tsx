@@ -4,11 +4,11 @@ import {
   Check,
   Crosshair,
   Info,
-  LockKeyhole,
+  LockKey,
   ShieldCheck,
-  Square,
+  Stop,
   Terminal,
-} from 'lucide-react';
+} from '@phosphor-icons/react';
 import { api, native } from '../api';
 import { MAX_REQUESTS, SCAN_PRESETS } from '../scanPresets';
 import type { Workspace } from '../useWorkspace';
@@ -90,7 +90,7 @@ export function NewScan({
             <Terminal size={20} />
             <code>{w.active.config.url}</code>
             <button className="button danger" onClick={() => void cancel()}>
-              <Square size={13} />
+              <Stop size={13} />
               Cancelar agora
             </button>
           </div>
@@ -359,7 +359,7 @@ export function NewScan({
             <ArrowRight size={16} />
           </button>
           <div className="privacy-line">
-            <LockKeyhole size={12} /> Execução e dados 100% locais
+            <LockKey size={12} /> Execução e dados 100% locais
           </div>
         </aside>
       </form>

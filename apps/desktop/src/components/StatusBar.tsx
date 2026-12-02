@@ -1,4 +1,4 @@
-import { Command, Download, TerminalSquare } from 'lucide-react';
+import { Command, DownloadSimple, TerminalWindow } from '@phosphor-icons/react';
 import { native } from '../api';
 import { APP_VERSION } from '../startup';
 import { useUpdate } from '../useUpdate';
@@ -52,7 +52,7 @@ export function StatusBar({
         aria-label="Alternar terminal global"
         aria-pressed={terminalOpen}
       >
-        <TerminalSquare size={12} /> Ctrl+J
+        <TerminalWindow size={12} /> Ctrl+J
       </button>
       {update.version ? (
         <button
@@ -62,7 +62,7 @@ export function StatusBar({
           title={updateHint}
           aria-label={`Atualizar o Qypher para a versão ${update.version}. ${updateHint}`}
         >
-          <Download size={12} aria-hidden="true" />v{APP_VERSION} → v{update.version}
+          <DownloadSimple size={12} aria-hidden="true" />v{APP_VERSION} → v{update.version}
           <span className="sb-update-action">
             {update.installing ? 'instalando…' : '[reiniciar]'}
           </span>

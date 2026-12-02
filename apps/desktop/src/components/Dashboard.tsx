@@ -1,5 +1,5 @@
 ﻿import { useState } from 'react';
-import { ArrowRight, FileCode2, GitCompareArrows, Plus, ShieldCheck } from 'lucide-react';
+import { ArrowRight, FileCode, GitDiff, Plus, ShieldCheck } from '@phosphor-icons/react';
 import { api, native } from '../api';
 import { elapsedSeconds, findingKind, scanCoverage, usableScore } from '../assessment';
 import { date, severityLabel, severityOrder, type Comparison } from '../types';
@@ -161,7 +161,7 @@ export function Dashboard({
                 disabled={comparable.length < 2 || comparing}
                 onClick={() => void compare()}
               >
-                <GitCompareArrows size={14} />
+                <GitDiff size={14} />
                 {comparing ? 'Comparando…' : 'Comparar últimas execuções'}
               </button>
             </div>
@@ -221,7 +221,7 @@ export function Dashboard({
             <p className="muted-text">Nenhum alvo configurado.</p>
           )}
           <button className="dashboard-source" onClick={() => navigate('source')}>
-            <FileCode2 size={18} />
+            <FileCode size={18} />
             <span>
               Leak Hunter e análise de código
               <small>Segredos, dependências e configurações locais</small>

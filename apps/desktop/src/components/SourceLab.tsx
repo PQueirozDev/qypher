@@ -1,15 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
-  FileDown,
+  FileArrowDown,
   FolderOpen,
   GitBranch,
+  MagnifyingGlass,
   Play,
-  Search,
-  Square,
-  Trash2,
-  ShieldAlert,
-} from 'lucide-react';
+  ShieldWarning,
+  Stop,
+  Trash,
+} from '@phosphor-icons/react';
 import { api, native } from '../api';
 import type { Workspace } from '../useWorkspace';
 import {
@@ -408,7 +408,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
             </button>
             {w.activeSource && (
               <button type="button" className="button danger wide" onClick={() => void cancel()}>
-                <Square size={12} />
+                <Stop size={12} />
                 Cancelar análise ativa
               </button>
             )}
@@ -466,7 +466,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
                 scan.stats.skipped > 0 ||
                 scan.stats.binaries > 0) && (
                 <div className="notice warning">
-                  <ShieldAlert size={15} />
+                  <ShieldWarning size={15} />
                   <p>
                     {scan.error ??
                       'Cobertura parcial: arquivos ignorados, binários, limite ou erro de leitura. Consulte os módulos e contadores.'}
@@ -488,7 +488,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
               </div>
               <div className="filter-bar">
                 <div className="search-input">
-                  <Search size={13} />
+                  <MagnifyingGlass size={13} />
                   <input
                     aria-label="Pesquisar achados de código"
                     value={search}
@@ -713,7 +713,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
                   aria-busy={exporting}
                   onClick={() => void exportScan()}
                 >
-                  <FileDown size={13} />
+                  <FileArrowDown size={13} />
                   {exporting ? 'Exportando relatório…' : 'Exportar relatório de código'}
                 </button>
                 <button
@@ -722,7 +722,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
                   onClick={() => setRemove(scan.id)}
                   aria-label="Excluir análise de código"
                 >
-                  <Trash2 size={14} />
+                  <Trash size={14} />
                 </button>
               </div>
               <p className="success-message" role="status">
@@ -745,7 +745,7 @@ export function SourceLab({ workspace: w }: { workspace: Workspace }) {
                 }}
               />
               <div className="source-limit-note">
-                <ShieldAlert size={18} />
+                <ShieldWarning size={18} />
                 <p>
                   Heurísticas não confirmam exploração ou infecção. Testes semânticos, auditorias
                   manuais e análise especializada de malware continuam necessários.

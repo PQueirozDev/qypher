@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowUpRight, Clock3, GitCompareArrows, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Clock, GitDiff, Trash } from '@phosphor-icons/react';
 import { api } from '../api';
 import { date, type Comparison } from '../types';
 import type { Workspace } from '../useWorkspace';
@@ -47,7 +47,7 @@ export function History({
         title="Histórico de execuções / comparação"
         description="Consulte as últimas 200 execuções. Compare cobertura antes de concluir que um problema foi resolvido."
       />
-      <Panel title="Histórico de auditorias" meta={<Clock3 size={17} />}>
+      <Panel title="Histórico de auditorias" meta={<Clock size={17} />}>
         {w.scans.length ? (
           <div className="table-scroll">
             <table>
@@ -86,7 +86,7 @@ export function History({
                           aria-label={`Excluir auditoria ${s.id.slice(0, 8)}`}
                           onClick={() => setRemove(s.id)}
                         >
-                          <Trash2 size={15} />
+                          <Trash size={15} />
                         </button>
                       </div>
                     </td>
@@ -97,13 +97,13 @@ export function History({
           </div>
         ) : (
           <Empty
-            icon={Clock3}
+            icon={Clock}
             title="O histórico está começando"
             description="As execuções são persistidas no SQLite, inclusive quando falham ou são canceladas."
           />
         )}
       </Panel>
-      <Panel title="Comparar duas execuções" meta={<GitCompareArrows size={17} />}>
+      <Panel title="Comparar duas execuções" meta={<GitDiff size={17} />}>
         <div className="comparison-form">
           {[
             { label: 'Antes (mais antiga)', value: before, setter: setBefore },
@@ -133,7 +133,7 @@ export function History({
             disabled={!before || !after || before === after || busy}
             onClick={() => void compare()}
           >
-            <GitCompareArrows size={16} />
+            <GitDiff size={16} />
             {busy ? 'Comparando…' : 'Comparar'}
           </button>
         </div>

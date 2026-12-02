@@ -1,36 +1,36 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { LucideIcon } from 'lucide-react';
 import {
-  Activity,
-  Code2,
+  ClockCounterClockwise,
+  Code,
   Command,
   FileText,
-  FlaskConical,
-  History,
+  Flask,
+  GearSix,
   Info,
-  LayoutDashboard,
-  Search,
-  Settings,
-  ShieldAlert,
+  MagnifyingGlass,
+  Pulse,
+  ShieldWarning,
+  SquaresFour,
   Target,
   Terminal,
-  TerminalSquare,
+  TerminalWindow,
   Wrench,
-} from 'lucide-react';
+} from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react';
 
-const ICONS: Record<string, LucideIcon> = {
+const ICONS: Record<string, Icon> = {
   terminal: Terminal,
-  home: Search,
-  source: Code2,
-  findings: ShieldAlert,
-  history: History,
-  lab: FlaskConical,
-  dashboard: LayoutDashboard,
-  new: Activity,
+  home: MagnifyingGlass,
+  source: Code,
+  findings: ShieldWarning,
+  history: ClockCounterClockwise,
+  lab: Flask,
+  dashboard: SquaresFour,
+  new: Pulse,
   reports: FileText,
   projects: Target,
   tools: Wrench,
-  settings: Settings,
+  settings: GearSix,
   about: Info,
 };
 
@@ -71,7 +71,7 @@ export function Sidebar({
     return () => observer.disconnect();
   }, [page]);
   const renderItem = (nav: NavItem) => {
-    const Icon = ICONS[nav.id] ?? Activity;
+    const NavIcon = ICONS[nav.id] ?? Pulse;
     const active = page === nav.id;
     return (
       <button
@@ -81,7 +81,7 @@ export function Sidebar({
         aria-current={active ? 'page' : undefined}
         onClick={() => navigate(nav.id)}
       >
-        <Icon size={16} />
+        <NavIcon size={16} />
         <span>{nav.label}</span>
       </button>
     );
@@ -106,7 +106,7 @@ export function Sidebar({
           aria-pressed={terminalOpen}
           onClick={onToggleTerminal}
         >
-          <TerminalSquare size={16} />
+          <TerminalWindow size={16} />
           <span>Terminal</span>
           <kbd>Ctrl+J</kbd>
         </button>

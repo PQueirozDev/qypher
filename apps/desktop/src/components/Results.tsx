@@ -1,15 +1,15 @@
 ﻿import { useRef, useState, type CSSProperties } from 'react';
 import {
+  CaretDown,
   Check,
-  ChevronDown,
   Copy,
-  FileDown,
-  Search,
+  FileArrowDown,
+  MagnifyingGlass,
   Shield,
-  Sparkles,
-  Square,
+  Sparkle,
+  Stop,
   X,
-} from 'lucide-react';
+} from '@phosphor-icons/react';
 import { api } from '../api';
 import {
   confidenceLabel,
@@ -49,7 +49,7 @@ export function FindingList({ findings }: { findings: Finding[] }) {
                 {finding.detectorId} · v{finding.detectorVersion}
               </code>
             </div>
-            <ChevronDown size={17} />
+            <CaretDown size={17} />
           </summary>
           <div className="finding-body">
             <div className="finding-meta">
@@ -412,7 +412,7 @@ export function Results({
             disabled={!scan || scan.status === 'running'}
             onClick={() => scan && reports(scan.id)}
           >
-            <FileDown size={16} />
+            <FileArrowDown size={16} />
             Exportar relatório
           </button>
         }
@@ -448,7 +448,7 @@ export function Results({
             <StatusBadge value={scan.status} />
             {scan.status === 'running' && (
               <button className="button danger" onClick={() => void cancel()}>
-                <Square size={13} />
+                <Stop size={13} />
                 Interromper análise
               </button>
             )}
@@ -545,7 +545,7 @@ export function Results({
               <>
                 <div className="results-filters">
                   <label className="search-input">
-                    <Search size={15} />
+                    <MagnifyingGlass size={15} />
                     <input
                       aria-label="Pesquisar achados"
                       value={search}
@@ -615,9 +615,9 @@ export function Results({
                 {!!all.length && (
                   <details className="rv-bulk">
                     <summary>
-                      <Sparkles size={15} />
+                      <Sparkle size={15} />
                       <span>Gerar um prompt de correção para todos os {all.length} achados</span>
-                      <ChevronDown size={16} />
+                      <CaretDown size={16} />
                     </summary>
                     <AiFixStudio context={scan.config.url} issues={findingIssues(all)} />
                   </details>
@@ -723,7 +723,7 @@ function ObservationDetails({
     <details className="observation" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>
         HTTP {observation.status} · {observation.elapsedMs} ms · {safeLocation(observation.url)}
-        <ChevronDown size={16} />
+        <CaretDown size={16} />
       </summary>
       {open && (
         <CodeView

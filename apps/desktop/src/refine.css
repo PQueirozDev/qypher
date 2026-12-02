@@ -1,0 +1,119 @@
+/* Refinamento final do workspace (carregado por último).
+   Piso de legibilidade: texto de interface nunca abaixo de 12px (escala tipográfica: 12/16,
+   14/20). Antes havia badges e marcadores de 8px, botões de 10px e atalhos de 9,5px.
+   A arte ASCII (<pre>) continua no tamanho próprio, que faz parte do desenho. */
+
+/* ---------- rótulos, marcadores e badges: 12px ---------- */
+html
+  .t-shell
+  :is(
+    .badge,
+    .permission-tag,
+    .t-tag,
+    .eyebrow,
+    .workflow-index,
+    .scan-prerequisites,
+    .ascii-coordinate,
+    .ascii-axis,
+    .ascii-gallery,
+    .hero-window-title span,
+    .t-opt,
+    .t-scope,
+    .rs-coverage-notes,
+    .term-dock-bar,
+    .term-dock-bar :is(b, span),
+    .statusbar :is(.sb-seg, .sb-btn),
+    small
+  ) {
+  font-size: 12px;
+  line-height: 16px;
+}
+html .t-shell kbd,
+html .t-shell .sidebar .sb-item kbd {
+  font-size: 12px;
+  line-height: 16px;
+}
+/* Cabeçalho e rodapé da cena ASCII e o rótulo do índice no Painel. */
+html .t-shell :is(.atmosphere-title, .atmosphere-footer) span,
+html .t-shell .posture-score span {
+  font-size: 12px;
+  line-height: 16px;
+}
+/* Rótulos em caixa alta ganham respiro para não embolar em 12px. */
+html .t-shell :is(.badge, .permission-tag, .t-tag, .eyebrow) {
+  letter-spacing: 0.04em;
+}
+
+/* ---------- botões: 14px seminegrito ---------- */
+html .t-shell :is(.button, .text-button, .t-run, .rs-primary, .rs-secondary, .rs-danger) {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+html .t-shell .hero-tabs button {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* ---------- textos de apoio do hero e dos cartões de permissão ---------- */
+html .t-shell .permission-copy :is(strong, span) {
+  font-size: 12px;
+  line-height: 16px;
+}
+html .t-shell .permission-copy strong {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+/* Código em linha dentro de textos de apoio acompanha o texto. */
+html .t-shell :is(.muted-text, .startup-control) code {
+  font-size: 12px;
+}
+
+/* ---------- bloco de escopo: sem a margem herdada dos parágrafos do hero ---------- */
+html .t-shell .t-scope .t-scope-note {
+  margin: 0;
+}
+
+/* ---------- caixa de seleção com o texto ao lado (Configuração) ---------- */
+html .t-shell .startup-control {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: pointer;
+}
+html .t-shell .startup-control input {
+  margin-top: 2px;
+}
+
+/* ---------- feedback de clique em todos os botões de ação ---------- */
+html
+  .t-shell
+  :where(
+    .text-button,
+    .icon-button,
+    .rs-primary,
+    .rs-secondary,
+    .rs-danger,
+    .rs-chips button,
+    .rs-export button,
+    .sb-btn,
+    .hero-tabs button
+  ):active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* ---------- índice no Painel: rótulo em uma linha ---------- */
+html .t-shell .posture-score {
+  width: 128px;
+}
+html .t-shell .posture-score span {
+  white-space: nowrap;
+}
+
+/* ---------- campo principal (URL) em 14px ---------- */
+html .t-shell .t-prompt input {
+  font-size: 14px;
+}

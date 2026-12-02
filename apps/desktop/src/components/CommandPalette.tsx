@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Command, CornerDownLeft, Search, X } from 'lucide-react';
+import { ArrowElbowDownLeft, Command, MagnifyingGlass, X } from '@phosphor-icons/react';
 
 export type PaletteAction = {
   id: string;
@@ -69,7 +69,7 @@ export function CommandPalette({
         </button>
       </h2>
       <div className="palette-search">
-        <Search size={16} />
+        <MagnifyingGlass size={16} />
         <input
           ref={search}
           autoFocus
@@ -122,7 +122,7 @@ export function CommandPalette({
       <div className="palette-footer">
         <span>↑ ↓ navegar</span>
         <span>
-          <CornerDownLeft size={12} /> executar
+          <ArrowElbowDownLeft size={12} /> executar
         </span>
         <span>ESC fechar</span>
       </div>

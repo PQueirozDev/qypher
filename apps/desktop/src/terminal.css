@@ -677,7 +677,7 @@ body {
   box-shadow:
     0 0 10px var(--t-cyan),
     0 0 3px var(--t-cyan);
-  animation: t-ledpulse 2.2s ease-in-out infinite;
+  animation: t-ledpulse 2.2s var(--q-ease) infinite;
 }
 @keyframes t-ledpulse {
   50% { opacity: 0.5; }
@@ -816,7 +816,7 @@ body {
 .tui-hud .hud-dot.on {
   background: var(--t-cyan);
   box-shadow: 0 0 10px var(--t-cyan), 0 0 3px var(--t-cyan);
-  animation: t-ledpulse 2.2s ease-in-out infinite;
+  animation: t-ledpulse 2.2s var(--q-ease) infinite;
 }
 .tui-hud .hud-clock {
   color: var(--t-dim);
@@ -1199,7 +1199,7 @@ body {
   border-radius: 10px;
   background: var(--t-panel);
   padding: 18px 20px;
-  animation: fi-in 260ms ease;
+  animation: fi-in 260ms var(--q-ease);
 }
 @keyframes fi-in {
   from {
@@ -1336,12 +1336,12 @@ body {
 .statusbar .sb-led.on {
   background: var(--t-cyan);
   box-shadow: 0 0 8px var(--t-cyan);
-  animation: t-ledpulse 2.2s ease-in-out infinite;
+  animation: t-ledpulse 2.2s var(--q-ease) infinite;
 }
 .statusbar .sb-led.busy {
   background: var(--t-violet);
   box-shadow: 0 0 8px var(--t-violet);
-  animation: t-ledpulse 1s ease-in-out infinite;
+  animation: t-ledpulse 1s var(--q-ease) infinite;
 }
 .statusbar .sb-btn {
   display: inline-flex;
@@ -1429,7 +1429,7 @@ body {
   place-items: center;
   pointer-events: none;
   background: radial-gradient(60% 60% at 50% 44%, #080706 0%, #040403 78%);
-  animation: ut-fade 1500ms ease forwards;
+  animation: ut-fade 1500ms var(--q-ease) forwards;
 }
 @keyframes ut-fade {
   0% {
@@ -1489,7 +1489,7 @@ body {
   border-radius: 50%;
   background: var(--t-cyan);
   box-shadow: 0 0 10px var(--t-cyan);
-  animation: t-ledpulse 1s ease-in-out infinite;
+  animation: t-ledpulse 1s var(--q-ease) infinite;
 }
 .ut-bar {
   width: 240px;

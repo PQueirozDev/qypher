@@ -1,21 +1,20 @@
 import { useState } from 'react';
 import {
-  Braces,
+  BracketsCurly,
   Cookie,
-  FileCheck2,
-  FileJson2,
-  GitCompareArrows,
+  GitDiff,
   Hash,
-  KeyRound,
+  Key,
+  SealCheck,
   Shield,
-} from 'lucide-react';
+} from '@phosphor-icons/react';
 import { analyzeCookie, analyzeCsp, decodeJwt, diffLines, hashBytes, readSarif } from '../tools';
 import { PageTitle, Panel } from './ui';
 const tools = [
   {
     id: 'jwt',
     title: 'JWT decoder',
-    icon: KeyRound,
+    icon: Key,
     note: 'Decodificação local, sem verificar assinatura.',
   },
   {
@@ -34,13 +33,13 @@ const tools = [
   {
     id: 'diff',
     title: 'HTTP response diff',
-    icon: GitCompareArrows,
+    icon: GitDiff,
     note: 'Compare conjuntos de linhas de duas respostas.',
   },
   {
     id: 'sarif',
     title: 'SARIF reader',
-    icon: FileJson2,
+    icon: BracketsCurly,
     note: 'Relatórios SARIF 2.1.0, sem carregar recursos.',
   },
 ];
@@ -130,7 +129,7 @@ export function Tools() {
           </button>
         ))}
       </div>
-      <Panel title={active.title} meta={<Braces size={16} />}>
+      <Panel title={active.title} meta={<BracketsCurly size={16} />}>
         <div className="tool-editor">
           {tool === 'hash' && (
             <label>
@@ -152,7 +151,7 @@ export function Tools() {
           )}
           {tool === 'jwt' && (
             <div className="notice warning">
-              <KeyRound size={18} />
+              <Key size={18} />
               <p>
                 A assinatura NÃO é verificada. Claims decodificadas são dados não confiáveis. Evite
                 colar tokens de produção em capturas de tela.
@@ -213,7 +212,7 @@ export function Tools() {
             </button>
             {(tool === 'hash' || tool === 'sarif') && (
               <label className="button secondary file-button">
-                <FileCheck2 size={16} />
+                <SealCheck size={16} />
                 Escolher arquivo
                 <input
                   aria-label="Escolher arquivo local"

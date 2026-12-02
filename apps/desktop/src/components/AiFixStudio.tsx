@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Copy, Sparkles } from 'lucide-react';
+import { Copy, Sparkle } from '@phosphor-icons/react';
 import { buildIssuePrompt, copyText, type FixAssistant, type FixIssue } from '../aiPrompt';
 
 export function AiFixStudio({ context, issues }: { context: string; issues: FixIssue[] }) {
@@ -22,7 +22,7 @@ export function AiFixStudio({ context, issues }: { context: string; issues: FixI
   return (
     <section className="fix-studio" aria-label="AI Fix Studio">
       <div className="fix-studio-heading">
-        <Sparkles size={18} />
+        <Sparkle size={18} />
         <div>
           <h3>AI Fix Studio</h3>
           <p>Entenda, corrija e verifique. Prompts gerados neste dispositivo.</p>

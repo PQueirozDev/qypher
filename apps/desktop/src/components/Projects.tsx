@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowUpRight, FolderGit2, Plus, Trash2 } from 'lucide-react';
+import { ArrowUpRight, FolderSimple, Plus, Trash } from '@phosphor-icons/react';
 import { api, native } from '../api';
 import type { Workspace } from '../useWorkspace';
 import { ConfirmDialog, Empty, PageTitle, Panel } from './ui';
@@ -85,7 +85,7 @@ export function Projects({
             <article className="project-card" key={p.id}>
               <div className="card-top">
                 <div className="list-icon">
-                  <FolderGit2 size={22} />
+                  <FolderSimple size={22} />
                 </div>
                 <button
                   className="icon-button"
@@ -93,7 +93,7 @@ export function Projects({
                   disabled={w.busy}
                   onClick={() => setRemove(p.id)}
                 >
-                  <Trash2 size={16} />
+                  <Trash size={16} />
                 </button>
               </div>
               <h2>{p.name}</h2>
@@ -114,7 +114,7 @@ export function Projects({
       ) : (
         <Panel title="Projetos">
           <Empty
-            icon={FolderGit2}
+            icon={FolderSimple}
             title="Nenhum projeto cadastrado"
             description="Adicione acima uma aplicação própria ou com autorização explícita. O Qypher não fará requisições ao criar um projeto."
           />

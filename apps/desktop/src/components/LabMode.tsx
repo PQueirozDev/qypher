@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Play, Square, FileDown, Trash2, ShieldAlert } from 'lucide-react';
+import { FileArrowDown, Play, ShieldWarning, Stop, Trash } from '@phosphor-icons/react';
 import { api, native } from '../api';
 import type { Workspace } from '../useWorkspace';
 import { scenarioLabel, verdictLabel, type LabRequest, type LabScenario } from '../labTypes';
@@ -118,7 +118,7 @@ export function LabMode({ workspace: w }: { workspace: Workspace }) {
         description="Compare acessos a um recurso fictício em loopback ou homologação HTTPS. Somente GET, sem executar logout ou alterar dados."
       />
       <div className="notice warning">
-        <ShieldAlert size={18} />
+        <ShieldWarning size={18} />
         <p>
           Use contas de teste dedicadas e um recurso com marcador sintético exclusivo. Um HTTP 200
           sem o marcador não confirma acesso indevido. Credenciais ficam somente na execução, sem
@@ -361,7 +361,7 @@ export function LabMode({ workspace: w }: { workspace: Workspace }) {
         <section className="source-results" aria-label="Resultados do laboratório">
           <div className="button-row">
             <button className="button danger" disabled={!w.activeLab} onClick={() => void stop()}>
-              <Square size={14} />
+              <Stop size={14} />
               Interromper laboratório
             </button>
           </div>
@@ -443,7 +443,7 @@ export function LabMode({ workspace: w }: { workspace: Workspace }) {
                   disabled={run.status === 'running' || busy}
                   onClick={() => void exportRun()}
                 >
-                  <FileDown size={14} />
+                  <FileArrowDown size={14} />
                   Exportar evidências do laboratório
                 </button>
                 <button
@@ -452,7 +452,7 @@ export function LabMode({ workspace: w }: { workspace: Workspace }) {
                   disabled={w.busy || busy}
                   onClick={() => setRemove(run.id)}
                 >
-                  <Trash2 size={14} />
+                  <Trash size={14} />
                 </button>
               </div>
               <p role="status">{message}</p>

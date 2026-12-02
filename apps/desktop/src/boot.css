@@ -126,7 +126,7 @@
 }
 .boot-lines .tone-wait {
   color: #f5b14c;
-  animation: boot-pulse 1.2s ease-in-out infinite;
+  animation: boot-pulse 1.2s var(--q-ease) infinite;
 }
 .boot-lines .tone-muted {
   color: #9d988d;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { ShieldCheck, X } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
+import { ShieldCheck, X } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react';
 import { severityLabel, statusLabel, type ScanStatus, type Severity } from '../types';
 export function PageTitle({
   tag,
@@ -46,12 +46,12 @@ export function Panel({
   );
 }
 export function Empty({
-  icon: Icon = ShieldCheck,
+  icon: EmptyIcon = ShieldCheck,
   title,
   description,
   action,
 }: {
-  icon?: LucideIcon;
+  icon?: Icon;
   title: string;
   description: string;
   action?: ReactNode;
@@ -59,7 +59,7 @@ export function Empty({
   return (
     <div className="empty">
       <div className="empty-icon">
-        <Icon size={26} strokeWidth={1.3} />
+        <EmptyIcon size={26} weight="light" />
       </div>
       <h3>{title}</h3>
       <p>{description}</p>

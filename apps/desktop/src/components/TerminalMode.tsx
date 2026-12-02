@@ -1,6 +1,6 @@
 import { motionReduced } from '../appearance';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ChevronDown, ChevronUp, Terminal, Trash2 } from 'lucide-react';
+import { CaretDown, CaretUp, Terminal, Trash } from '@phosphor-icons/react';
 import { api, native } from '../api';
 import { sanitizeTechnicalText } from '../aiPrompt';
 import { usableScore } from '../assessment';
@@ -581,14 +581,14 @@ export function TerminalMode({
             }}
             aria-label="Limpar terminal"
           >
-            <Trash2 size={14} />
+            <Trash size={14} />
           </button>
           <button
             className="icon-button"
             onClick={onToggle}
             aria-label={collapsed ? 'Expandir terminal' : 'Recolher terminal'}
           >
-            {collapsed ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            {collapsed ? <CaretUp size={15} /> : <CaretDown size={15} />}
           </button>
         </div>
         {!collapsed && body}

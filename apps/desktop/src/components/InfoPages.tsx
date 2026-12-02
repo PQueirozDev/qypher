@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Code2, Database, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { Code, Database, LockKey, ShieldCheck } from '@phosphor-icons/react';
 import { PageTitle, Panel } from './ui';
 import { MotionControls } from './MotionControls';
 import { BrowserIntegration } from './BrowserIntegration';
@@ -9,7 +9,7 @@ function StartupControl() {
   const [on, setOn] = useState(() => startInTerminal());
   return (
     <div className="padded">
-      <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
+      <label className="startup-control">
         <input
           type="checkbox"
           checked={on}
@@ -17,7 +17,6 @@ function StartupControl() {
             setOn(e.target.checked);
             setStartInTerminal(e.target.checked);
           }}
-          style={{ marginTop: 3 }}
         />
         <span>
           <b>Iniciar no modo terminal</b>
@@ -38,7 +37,7 @@ export function Settings() {
       <PageTitle
         tag="APLICATIVO / CONFIGURAÇÃO"
         title="Configuração / política de segurança"
-        description="As políticas de segurança deste MVP são aplicadas no motor, inclusive fora da interface."
+        description="As políticas de segurança são aplicadas pelo motor, inclusive fora da interface."
       />
       <div className="settings-grid">
         {[
@@ -48,7 +47,7 @@ export function Settings() {
             text: 'SQLite no diretório de dados do usuário, com migrations e histórico local. Sem criptografia de banco nesta versão; proteja a conta e o disco.',
           },
           {
-            icon: LockKeyhole,
+            icon: LockKey,
             title: 'Credenciais & privacidade',
             text: 'Evidências sanitizadas; segredos completos não são exibidos ou exportados. Credenciais de contas fictícias no laboratório são usadas somente na execução e não integram o histórico. Sem telemetria.',
           },
@@ -58,7 +57,7 @@ export function Settings() {
             text: 'Uma execução por vez, com escopo explícito, orçamento, timeout e cancelamento. Quick Scan e Deep Scan informam seus limites antes de iniciar. O laboratório exige contas e recursos fictícios.',
           },
           {
-            icon: Code2,
+            icon: Code,
             title: 'Integrações externas',
             text: 'ZAP, Playwright e axe-core não estão integrados ao scanner. Nenhum executável é instalado ou iniciado silenciosamente.',
           },
@@ -132,7 +131,7 @@ export function About() {
             repositório. Para divulgar uma falha do próprio Qypher, consulte SECURITY.md.
           </p>
           <div className="privacy-line">
-            <LockKeyhole size={14} /> LOCAL-FIRST · AUTHORIZED ONLY · OPEN SOURCE
+            <LockKey size={14} /> LOCAL-FIRST · AUTHORIZED ONLY · OPEN SOURCE
           </div>
         </div>
       </Panel>

@@ -1,5 +1,5 @@
 ﻿import { useCallback, useEffect, useRef, useState } from 'react';
-import { Maximize2, Minus, ShieldAlert, X } from 'lucide-react';
+import { CornersOut, Minus, ShieldWarning, X } from '@phosphor-icons/react';
 import { api, native } from './api';
 import { listen } from './bridge';
 import { useWorkspace } from './useWorkspace';
@@ -333,7 +333,7 @@ export default function App() {
               aria-label="Maximizar ou restaurar janela"
               onClick={() => void windowAction('maximize')}
             >
-              <Maximize2 size={12} />
+              <CornersOut size={12} />
             </button>
             <button
               className="close"
@@ -368,7 +368,7 @@ export default function App() {
           {w.error && (
             <div className="t-wrap">
               <div className="t-error" role="alert">
-                <ShieldAlert size={16} />
+                <ShieldWarning size={16} />
                 <p>{w.error}</p>
                 <button aria-label="Dispensar erro" onClick={() => setError('')}>
                   <X size={14} />

@@ -1,6 +1,6 @@
 import { motionReduced } from '../appearance';
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Play, Shuffle } from 'lucide-react';
+import { Pause, Play, Shuffle } from '@phosphor-icons/react';
 import { asciiFrame, type AsciiScene } from '../ascii';
 
 const GALLERY: { scene: AsciiScene; label: string; fig: string }[] = [

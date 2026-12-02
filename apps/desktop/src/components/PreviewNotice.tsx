@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Monitor, ArrowRight, Copy, X } from 'lucide-react';
+import { ArrowRight, Copy, Monitor, X } from '@phosphor-icons/react';
 import { native } from '../api';
 import { copyText } from '../aiPrompt';
 import type { Workspace } from '../useWorkspace';

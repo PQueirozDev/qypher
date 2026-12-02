@@ -390,7 +390,7 @@ p {
   outline: none;
 }
 .editor-page {
-  animation: editor-enter 0.16s ease-out;
+  animation: editor-enter 0.16s var(--q-ease);
 }
 .disconnected-note {
   font: 9px/1.6 var(--mono);
@@ -906,7 +906,7 @@ p {
   gap: 13px;
   font: 9px/1.8 var(--mono);
   align-items: baseline;
-  animation: log-appear 0.18s ease-out;
+  animation: log-appear 0.18s var(--q-ease);
 }
 .console-log time {
   font: 8px var(--mono);
@@ -1013,11 +1013,11 @@ p {
 }
 .is-executing .status-process .runtime-led {
   background: #ede3cd;
-  animation: engine-pulse 1.4s ease-in-out infinite;
+  animation: engine-pulse 1.4s var(--q-ease) infinite;
 }
 .is-executing .editor-tab > i {
   background: var(--accent);
-  animation: engine-pulse 1.4s ease-in-out infinite;
+  animation: engine-pulse 1.4s var(--q-ease) infinite;
 }
 .workbench-shell .page-title {
   margin-bottom: 22px;
@@ -1194,7 +1194,7 @@ p {
   background: #0c0b09;
   top: -20vh;
   box-shadow: 0 20px 100px #000000cc;
-  animation: palette-enter 0.15s ease-out;
+  animation: palette-enter 0.15s var(--q-ease);
 }
 .command-palette h2 {
   display: flex;
@@ -1869,7 +1869,7 @@ p {
   animation: cursor-blink 1.3s steps(1, end) infinite;
 }
 .code-lines .code-line {
-  animation: code-reveal 0.16s ease-out both;
+  animation: code-reveal 0.16s var(--q-ease) both;
 }
 @keyframes cursor-blink {
   0%,

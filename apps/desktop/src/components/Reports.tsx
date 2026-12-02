@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Braces, FileCode2, FileDown, FileText, LockKeyhole } from 'lucide-react';
+import { BracketsCurly, FileArrowDown, FileCode, FileText, LockKey } from '@phosphor-icons/react';
 import { api } from '../api';
 import { date } from '../types';
 import type { Workspace } from '../useWorkspace';
@@ -37,7 +37,7 @@ export function Reports({
         title="Exportar relatórios"
         description="Relatórios gerados localmente, sem serviço de conversão ou envio para terceiros."
       />
-      <Panel title="Preparar relatório" meta={<FileDown size={18} />}>
+      <Panel title="Preparar relatório" meta={<FileArrowDown size={18} />}>
         {!scan ? (
           <Empty
             icon={FileText}
@@ -78,7 +78,7 @@ export function Reports({
               </span>
             </label>
             <div className="notice">
-              <LockKeyhole size={17} />
+              <LockKey size={17} />
               <p>
                 {redact
                   ? 'Redação ativada. Identificadores técnicos e referências permanecem no relatório.'
@@ -96,13 +96,13 @@ export function Reports({
                 {
                   format: 'html',
                   title: 'HTML',
-                  icon: FileCode2,
+                  icon: FileCode,
                   description: 'Relatório legível no navegador e adequado para impressão.',
                 },
                 {
                   format: 'json',
                   title: 'JSON',
-                  icon: Braces,
+                  icon: BracketsCurly,
                   description: 'Snapshot versionado para análise e automação.',
                 },
               ].map(({ format, title, icon: Icon, description }) => (
@@ -116,7 +116,7 @@ export function Reports({
                   <strong>{title}</strong>
                   <p>{description}</p>
                   <span>
-                    {busy ? 'Aguarde…' : 'Escolher destino'} <FileDown size={14} />
+                    {busy ? 'Aguarde…' : 'Escolher destino'} <FileArrowDown size={14} />
                   </span>
                 </button>
               ))}

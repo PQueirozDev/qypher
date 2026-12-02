@@ -1,19 +1,19 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
-  AlertTriangle,
+  ArrowCounterClockwise,
   ArrowRight,
+  CaretDown,
   Check,
-  ChevronDown,
   Copy,
   Eye,
-  EyeOff,
-  FileDown,
-  RotateCcw,
+  EyeSlash,
+  FileArrowDown,
   ShieldCheck,
-  Sparkles,
-  Square,
-  Trash2,
-} from 'lucide-react';
+  Sparkle,
+  Stop,
+  Trash,
+  Warning,
+} from '@phosphor-icons/react';
 import { copyText, safeLocation, sanitizeTechnicalText, type FixIssue } from '../aiPrompt';
 import { confidenceLabel, findingKind, kindLabel, type CoverageReason } from '../assessment';
 import { severityLabel, severityOrder, type Finding, type Scan, type Severity } from '../types';
@@ -271,10 +271,10 @@ function Leak({ sample }: { sample: string }) {
   return (
     <div className="rs-leak">
       <div className="rs-leak-head">
-        <AlertTriangle size={15} />
+        <Warning size={15} />
         <strong>Conteúdo exposto publicamente</strong>
         <button type="button" onClick={() => setOpen((v) => !v)}>
-          {open ? <EyeOff size={13} /> : <Eye size={13} />}
+          {open ? <EyeSlash size={13} /> : <Eye size={13} />}
           {open ? 'ocultar' : 'revelar'}
         </button>
         <button
@@ -364,10 +364,10 @@ export function FindingRow({
         </span>
         {finding.sample && (
           <span className="rs-leak-flag" title="Conteúdo exposto">
-            <AlertTriangle size={14} />
+            <Warning size={14} />
           </span>
         )}
-        <ChevronDown size={18} className="rs-chev" aria-hidden="true" />
+        <CaretDown size={18} className="rs-chev" aria-hidden="true" />
       </button>
       <div className="rs-collapse" id={id} role="region" aria-label={clean(finding.title)}>
         <div className="rs-collapse-inner" inert={!open}>
@@ -395,7 +395,7 @@ export function FindingRow({
             </div>
             <div className="rs-fix">
               <button type="button" className="rs-fix-toggle" onClick={() => setFix((v) => !v)}>
-                <Sparkles size={14} />
+                <Sparkle size={14} />
                 {fix ? 'Fechar prompt de correção' : 'Gerar prompt de correção com IA'}
               </button>
               {fix && <AiFixStudio context={target} issues={issues([finding])} />}
@@ -420,7 +420,7 @@ export function BulkFix({ count, children }: { count: number; children: ReactNod
         onClick={() => setOpen((v) => !v)}
       >
         <span className="rs-bulk-icon" aria-hidden="true">
-          <Sparkles size={16} />
+          <Sparkle size={16} />
         </span>
         <span>
           <strong>Corrigir com IA</strong>
@@ -430,7 +430,7 @@ export function BulkFix({ count, children }: { count: number; children: ReactNod
               : `Um prompt com os ${count} achados para colar no seu assistente.`}
           </small>
         </span>
-        <ChevronDown size={18} className="rs-chev" aria-hidden="true" />
+        <CaretDown size={18} className="rs-chev" aria-hidden="true" />
       </button>
       <div className="rs-collapse" id={id}>
         <div className="rs-collapse-inner" inert={!open}>
@@ -476,7 +476,7 @@ export function ExportBar({
       <div>
         {['pdf', 'html', 'json'].map((format) => (
           <button key={format} type="button" onClick={() => onSave(format)}>
-            <FileDown size={14} /> {format.toUpperCase()}
+            <FileArrowDown size={14} /> {format.toUpperCase()}
           </button>
         ))}
         {onPurge && samples > 0 && (
@@ -486,7 +486,7 @@ export function ExportBar({
             onClick={onPurge}
             title="Remove do banco local as prévias mascaradas do conteúdo exposto; os achados continuam."
           >
-            <Trash2 size={14} /> apagar prévias ({samples})
+            <Trash size={14} /> apagar prévias ({samples})
           </button>
         )}
       </div>
@@ -514,7 +514,7 @@ export function SummaryAction({
     </button>
   ) : (
     <button type="button" className="rs-secondary" onClick={onReset}>
-      <RotateCcw size={14} /> nova análise
+      <ArrowCounterClockwise size={14} /> nova análise
     </button>
   );
 }
@@ -567,7 +567,7 @@ export function RunningScan({
           <p aria-live="polite">{sanitizeTechnicalText(step)}</p>
         </div>
         <button type="button" className="rs-danger" onClick={onCancel}>
-          <Square size={12} /> interromper
+          <Stop size={12} /> interromper
         </button>
       </div>
       <div className="rs-progress" aria-hidden="true">
