@@ -47,6 +47,8 @@ pub fn build(project: &Project, scan: &Scan, redact: bool) -> Report {
         }
         for c in &mut scan.checks {
             c.resource = "[URL ocultada]".into();
+            // Motivos citam destinos de redirecionamento.
+            c.reason = scrub_urls(&c.reason);
             for f in &mut c.findings {
                 redact_finding(f);
             }

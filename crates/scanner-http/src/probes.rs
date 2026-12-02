@@ -4,7 +4,9 @@
 //! Como no restante do motor, nenhum corpo de resposta é armazenado: cada função lê um
 //! trecho limitado, compara com assinaturas fixas e guarda apenas o veredito.
 
-use crate::discovery::{check, omitted, read_for_check, scoped, send, text, unmatched, BODY_LIMIT};
+use crate::discovery::{
+    check, omitted, read_for_check, redirects_away, scoped, send, text, unmatched, BODY_LIMIT,
+};
 
 /// Bundles JavaScript de SPAs passam fácil de 1 MiB; segredos podem estar em qualquer ponto.
 const BUNDLE_LIMIT: usize = 4 * 1024 * 1024;
@@ -242,6 +244,7 @@ pub async fn directory_listings(
             continue;
         };
         let status = response.status().as_u16();
+        let away = redirects_away(&target, response.headers());
         let Some(body) = read_for_check(scan, id, &target, response, BODY_LIMIT, cancel).await?
         else {
             continue;
@@ -275,7 +278,8 @@ pub async fn directory_listings(
                 Some(f),
             ));
         } else {
-            let (verdict, reason) = unmatched(status, body.complete, "nenhum índice observado");
+            let (verdict, reason) =
+                unmatched(status, body.complete, "nenhum índice observado", away);
             scan.checks.push(check(id, &target, verdict, &reason, None));
         }
     }
@@ -299,6 +303,7 @@ pub async fn script_bundles(
             continue;
         };
         let status = response.status().as_u16();
+        let away = redirects_away(&target, response.headers());
         if response
             .headers()
             .get("content-type")
@@ -332,7 +337,12 @@ pub async fn script_bundles(
                         .to_string(),
                 )
             } else {
-                unmatched(status, true, "nenhum padrão privado reconhecido no bundle")
+                unmatched(
+                    status,
+                    true,
+                    "nenhum padrão privado reconhecido no bundle",
+                    away,
+                )
             };
             scan.checks.push(check(id, &target, verdict, &reason, None));
         } else {
@@ -382,6 +392,7 @@ pub async fn source_maps(
             continue;
         };
         let status = response.status().as_u16();
+        let away = redirects_away(&target, response.headers());
         let Some(body) =
             read_for_check(scan, id, &target, response, SOURCE_MAP_LIMIT, cancel).await?
         else {
@@ -465,6 +476,7 @@ pub async fn source_maps(
                 status,
                 body.complete,
                 "nenhuma assinatura de source map observada",
+                away,
             );
             scan.checks.push(check(id, &target, verdict, &reason, None));
         }

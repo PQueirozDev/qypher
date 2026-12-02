@@ -14,6 +14,15 @@ import { MAX_REQUESTS, SCAN_PRESETS } from '../scanPresets';
 import type { Workspace } from '../useWorkspace';
 import type { ScanConfig } from '../types';
 import { PageTitle, Panel, StatusBadge } from './ui';
+/** Caminho cadastrado no projeto (`/` para o site inteiro). */
+function projectPrefix(url: string | undefined): string {
+  try {
+    return url ? new URL(url).pathname || '/' : '/';
+  } catch {
+    return '/';
+  }
+}
+
 export function NewScan({
   workspace: w,
   projectId,
@@ -31,7 +40,7 @@ export function NewScan({
     url: initial?.url ?? '',
     authorized: false,
     allowPrivate: false,
-    pathPrefix: '/',
+    pathPrefix: projectPrefix(initial?.url),
     maxRequests: 3,
     maxRedirects: 2,
     timeoutSeconds: 10,
@@ -154,6 +163,8 @@ export function NewScan({
                       ...c,
                       projectId: e.target.value,
                       url: p?.url ?? '',
+                      // O motor recusa ampliar o caminho cadastrado no projeto.
+                      pathPrefix: projectPrefix(p?.url),
                       authorized: false,
                     }));
                   }}

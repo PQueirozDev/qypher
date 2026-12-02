@@ -404,7 +404,17 @@ pub async fn run(
     match result {
         Ok(()) => {
             scan.status = ScanStatus::Completed;
-            scan.risk = risk_for_scan(&scan);
+            // Sem nenhuma resposta final (só saltos de redirecionamento não seguidos), os
+            // cabeçalhos de página não foram avaliados: uma nota daria falsa segurança.
+            let page_reached = scan
+                .observations
+                .iter()
+                .any(|o| !(300..400).contains(&o.status));
+            scan.risk = if scan.blocked_redirect.is_some() && !page_reached {
+                None
+            } else {
+                risk_for_scan(&scan)
+            };
             scan.log("scan.completed","Análise concluída. Cobertura limitada à resposta HTTP e redirecionamentos permitidos.",LogLevel::Info);
         }
         Err(e) if e == "cancelled" => {
@@ -1067,7 +1077,8 @@ mod tests {
         let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
         task.abort();
         assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
-        assert!(s.risk.is_some());
+        // Nenhuma página final foi analisada: sem nota, para não dar falsa segurança.
+        assert!(s.risk.is_none());
         let blocked = s
             .blocked_redirect
             .clone()

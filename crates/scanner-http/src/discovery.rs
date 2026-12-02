@@ -23,8 +23,21 @@ pub const PAGE_LIMIT: usize = 1024 * 1024;
 /// conteúdo (magic bytes, primeiras linhas, título da página), então ler só o começo não
 /// torna o resultado inconclusivo: respostas 2xx, 3xx e 4xx mostram que o recurso não está
 /// exposto naquele caminho (inclusive o fallback HTML de SPAs, que responde 200 para tudo).
-/// Só erro do servidor (5xx) e limitação de taxa (429) ficam inconclusivos.
-pub(crate) fn unmatched(status: u16, complete: bool, observed: &str) -> (CheckStatus, String) {
+/// Um 3xx só conta quando manda para outro caminho (ex.: login): para o próprio recurso
+/// (`/backup/` → `/backup/index.html`) o destino não foi verificado. Erro do servidor (5xx) e
+/// limitação de taxa (429) também ficam inconclusivos.
+pub(crate) fn unmatched(
+    status: u16,
+    complete: bool,
+    observed: &str,
+    redirects_away: bool,
+) -> (CheckStatus, String) {
+    if (300..400).contains(&status) && !redirects_away {
+        return (
+            CheckStatus::Error,
+            format!("HTTP {status} para o mesmo recurso; o destino não foi verificado, resultado inconclusivo."),
+        );
+    }
     if status == 429 || !(200..500).contains(&status) {
         return (
             CheckStatus::Error,
@@ -40,6 +53,21 @@ pub(crate) fn unmatched(status: u16, complete: bool, observed: &str) -> (CheckSt
         CheckStatus::Passed,
         format!("HTTP {status}; {observed}{read}."),
     )
+}
+
+/// O redirecionamento leva para fora do caminho pedido (e não só para `/` ou `index` dele).
+pub(crate) fn redirects_away(target: &Url, headers: &reqwest::header::HeaderMap) -> bool {
+    let Some(dest) = headers
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|l| target.join(l).ok())
+    else {
+        return false;
+    };
+    let base = target.path().trim_end_matches('/');
+    let path = dest.path();
+    !(dest.origin() == target.origin()
+        && (path == target.path() || path == base || path.starts_with(&format!("{base}/"))))
 }
 
 pub struct Exposure {
@@ -407,7 +435,11 @@ fn exposure_finding(id: &str, target: &Url, e: &Exposure) -> Finding {
 const DISCOVERY_CONCURRENCY: usize = 4;
 
 enum Fetched {
-    Done { status: u16, body: BodyRead },
+    Done {
+        status: u16,
+        away: bool,
+        body: BodyRead,
+    },
     Error,
 }
 
@@ -429,13 +461,14 @@ async fn fetch_concurrent(
         set.spawn(async move {
             let sent = tokio::select! { biased;
                 _ = cancel.cancelled() => return (idx, None),
-                r = client.get(url).send() => r,
+                r = client.get(url.clone()).send() => r,
             };
             let fetched = match sent {
                 Ok(response) => {
                     let status = response.status().as_u16();
+                    let away = redirects_away(&url, response.headers());
                     match read_limited(response, BODY_LIMIT, &cancel).await {
-                        Ok(body) => Fetched::Done { status, body },
+                        Ok(body) => Fetched::Done { status, away, body },
                         Err(_) => Fetched::Error,
                     }
                 }
@@ -539,7 +572,11 @@ pub async fn exposures(
                 &format!("exposure.{}", catalog[i].slug),
                 &target,
                 CheckStatus::NotRun,
-                "Orçamento de requisições esgotado: caminho de menor severidade deixado de fora.",
+                if for_catalog == 0 {
+                    "Orçamento de requisições esgotado."
+                } else {
+                    "Orçamento de requisições esgotado: caminho de menor severidade deixado de fora."
+                },
                 None,
             ));
         }
@@ -551,7 +588,7 @@ pub async fn exposures(
         let e = &catalog[*cat_index];
         let id = format!("exposure.{}", e.slug);
         match outcome {
-            Fetched::Done { status, body } => {
+            Fetched::Done { status, away, body } => {
                 let exposed = status == 200 && (e.matches)(&body.bytes);
                 if exposed {
                     let finding = exposure_finding(&id, target, e).with_sample(&body.bytes);
@@ -570,7 +607,7 @@ pub async fn exposures(
                     ));
                 } else {
                     let (verdict, reason) =
-                        unmatched(status, body.complete, "nenhuma assinatura observada");
+                        unmatched(status, body.complete, "nenhuma assinatura observada", away);
                     scan.checks.push(check(&id, target, verdict, &reason, None));
                 }
             }
@@ -977,6 +1014,20 @@ pub async fn active(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn redirect_to_the_same_resource_is_inconclusive() {
+        use reqwest::header::{HeaderMap, HeaderValue, LOCATION};
+        let target = Url::parse("https://site.example/backup/").unwrap();
+        let mut same = HeaderMap::new();
+        same.insert(LOCATION, HeaderValue::from_static("/backup/index.html"));
+        assert!(!redirects_away(&target, &same));
+        assert_eq!(unmatched(301, true, "x", false).0, CheckStatus::Error);
+        let mut login = HeaderMap::new();
+        login.insert(LOCATION, HeaderValue::from_static("/login?next=/backup/"));
+        assert!(redirects_away(&target, &login));
+        assert_eq!(unmatched(302, true, "x", true).0, CheckStatus::Passed);
+    }
     use super::*;
 
     fn exposure(slug: &str) -> Exposure {

@@ -114,6 +114,7 @@ export default function App() {
   useEffect(() => {
     applyMotionPreference(readMotionPreference());
   }, []);
+  const { setFocusScanId } = w;
   // URL enviada pela extensão do navegador: só pré-preenche a nova análise;
   // a autorização continua sendo pedida na tela.
   useEffect(() => {
@@ -124,6 +125,8 @@ export default function App() {
       // A URL já foi consumida no motor: aplica mesmo após o cleanup (StrictMode).
       if (!url) return;
       setScanDraft((old) => ({ url, mode: 'quick', revision: old.revision + 1 }));
+      // Um rascunho novo substitui o resultado da análise anterior na tela inicial.
+      setFocusScanId('');
       setLocked(false);
       setPage('home');
     };
@@ -141,7 +144,7 @@ export default function App() {
       active = false;
       stop?.();
     };
-  }, []);
+  }, [setFocusScanId]);
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -170,6 +173,7 @@ export default function App() {
           mode: command.mode,
           revision: old.revision + 1,
         }));
+        w.setFocusScanId('');
         navigate('home');
       } else if (command.type === 'open') openScan(command.id);
       else if (command.type === 'cancel') {

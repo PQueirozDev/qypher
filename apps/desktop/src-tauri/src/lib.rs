@@ -359,10 +359,13 @@ fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(
         .take()
         .ok_or("Nenhuma atualização pronta para instalar.")?;
     // No Windows o instalador assume e o processo encerra aqui mesmo.
-    pending
-        .update
-        .install(&pending.bytes)
-        .map_err(|_| "Não foi possível instalar a atualização. Tente novamente mais tarde.")?;
+    if pending.update.install(&pending.bytes).is_err() {
+        // Devolve a atualização baixada: o botão e o fechamento do app podem tentar de novo.
+        if let Ok(mut slot) = state.update.lock() {
+            *slot = Some(pending);
+        }
+        return Err("Não foi possível instalar a atualização. Tente novamente mais tarde.".into());
+    }
     app.restart();
 }
 

@@ -185,7 +185,13 @@ pub fn private_key_material(text: &str) -> bool {
                 }
             }
         }
-        from = header_end;
+        // Cabeçalho que não é de chave privada (ex.: CERTIFICATE antes da chave): segue a
+        // partir dele, para não pular o cabeçalho real que vem depois.
+        from = if tail <= 40 {
+            header_end
+        } else {
+            begin + "-----BEGIN".len()
+        };
     }
     false
 }
@@ -218,9 +224,12 @@ fn is_key_literal(before: &str, content: &str, after: &str) -> bool {
         || after.starts_with("=>")
         || (before.ends_with('[') && after.starts_with(']'))
         || before.ends_with("define(")
-        || ["key=", "name=", "id="]
-            .iter()
-            .any(|attribute| before.ends_with(attribute))
+        // Só o atributo inteiro (`<add key="x"`), não `apiKey=` ou `hostname=`.
+        || ["key=", "name=", "id="].iter().any(|attribute| {
+            before.strip_suffix(attribute).is_some_and(|rest| {
+                rest.is_empty() || rest.ends_with(|c: char| c.is_whitespace() || c == '<')
+            })
+        })
 }
 
 /// Oculta o conteúdo de todo literal entre aspas que é valor, preservando as aspas e as chaves.
@@ -357,6 +366,31 @@ pub enum CheckStatus {
 #[cfg(test)]
 mod leak_tests {
     use super::leak_sample;
+
+    #[test]
+    fn attribute_suffixes_do_not_keep_secret_literals_visible() {
+        let exposed = br#"<setting apiKey="AKIAIOSFODNN7EXAMPLE" hostname="db.interno.example"/>
+"#;
+        let preview = leak_sample(exposed).unwrap();
+        assert!(!preview.contains("AKIAIOSFODNN7EXAMPLE"), "{preview}");
+        assert!(!preview.contains("db.interno.example"), "{preview}");
+        // O atributo inteiro key=/name= continua visível (é o nome do campo).
+        let named = leak_sample(
+            br#"<add key="DbPassword" value="x1y2z3w4v5" />
+"#,
+        )
+        .unwrap();
+        assert!(named.contains("DbPassword"), "{named}");
+    }
+
+    #[test]
+    fn private_key_after_a_certificate_is_still_found() {
+        let body = "A".repeat(1600);
+        let text = format!(
+            r#"cert:"-----BEGIN CERTIFICATE-----\nMIID\n-----END CERTIFICATE-----", key:"-----BEGIN PRIVATE KEY-----\n{body}""#
+        );
+        assert!(super::private_key_material(&text));
+    }
     #[test]
     fn values_are_masked_and_never_shown_whole() {
         // Valor longo o bastante para revelar um prefixo: o restante vira bullets + tamanho.

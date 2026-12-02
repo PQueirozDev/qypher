@@ -91,11 +91,11 @@ export function TerminalMode({
     setLines((old) => [...old.slice(-500), ...entries]);
   }
 
+  const bootIndex = useRef(0);
   // Sequência de inicialização (apresentação da interface, não verificações do motor).
   useEffect(() => {
-    // Sem guarda de execução única: no StrictMode o efeito roda duas vezes e a limpeza do
-    // primeiro cancelava o intervalo, deixando a abertura em branco. Cada tique escreve a
-    // sequência até o ponto atual, então repetir o efeito não duplica linhas.
+    // O índice fica num ref: no StrictMode o efeito roda duas vezes e a segunda execução
+    // continua de onde a primeira parou, sem duplicar nem apagar o que já foi digitado.
     const hint = isDock
       ? "mesmo motor da tela cheia · digite 'ajuda' · 'lock' abre em tela cheia"
       : "digite 'ajuda' para ver os comandos · 'unlock' para abrir o workspace";
@@ -116,14 +116,14 @@ export function TerminalMode({
       setLines(seq);
       return;
     }
-    let i = 0;
     const id = setInterval(() => {
-      if (i >= seq.length) {
+      const item = seq[bootIndex.current];
+      if (!item) {
         clearInterval(id);
         return;
       }
-      i++;
-      setLines(seq.slice(0, i));
+      bootIndex.current++;
+      setLines((old) => [...old, item]);
     }, 85);
     return () => clearInterval(id);
   }, [isDock]);
