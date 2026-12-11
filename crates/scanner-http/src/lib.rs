@@ -1,6 +1,8 @@
 pub mod analysis;
+mod backends;
 pub mod detectors;
 pub mod discovery;
+pub mod dns;
 pub mod lab;
 pub mod page;
 pub mod passive;
@@ -192,7 +194,8 @@ async fn stop_at_redirect(
             findings: vec![],
             not_applicable: false,
         });
-        discovery::exposures(scan, url, client, &[], cancel, progress).await?;
+        let mut hints = backends::Hints::default();
+        discovery::exposures(scan, url, client, &[], &mut hints, cancel, progress).await?;
     }
     if scan.config.active_checks {
         discovery::active(scan, url, client, cancel).await?;
@@ -255,6 +258,13 @@ pub(crate) fn facts_from<'a>(
         "x-powered-by",
         "x-aspnet-version",
         "x-aspnetmvc-version",
+        "x-debug-token",
+        "x-debug-token-link",
+        "x-runtime",
+        "x-generator",
+        "x-backend-server",
+        "via",
+        "location",
     ] {
         // Vários cabeçalhos CSP são combinados pelo navegador; analisamos o primeiro,
         // que é o comportamento conservador para relatar fraquezas.
@@ -289,6 +299,16 @@ pub(crate) fn facts_from<'a>(
                 "server" | "x-powered-by" => software::summary(value, None),
                 "x-aspnet-version" => software::summary(value, Some("ASP.NET")),
                 "x-aspnetmvc-version" => software::summary(value, Some("ASP.NET-MVC")),
+                // Só interessa quando aponta para a rede interna; o valor não é guardado.
+                "x-backend-server" | "via" | "location" => {
+                    if analysis::internal_reference(value) {
+                        "internal".into()
+                    } else if name == "location" {
+                        continue;
+                    } else {
+                        "present (value not stored)".into()
+                    }
+                }
                 _ => "present (value not stored)".into(),
             };
             facts.insert(name.to_string(), summary);
@@ -690,6 +710,8 @@ async fn execute(
             }
             url = next;
         } else {
+            dns::email(scan, &url, cancel).await?;
+            progress(scan);
             return deep_checks(scan, &url, &client, response, cancel, progress).await;
         }
     }
@@ -706,6 +728,9 @@ async fn deep_checks(
     progress: &(impl Fn(&Scan) + Send + Sync),
 ) -> Result<(), String> {
     let mut scripts = vec![];
+    let mut external_scripts = vec![];
+    let mut redirects = vec![];
+    let mut hints = backends::Hints::default();
     if scan.config.discovery {
         let is_html = response
             .headers()
@@ -727,6 +752,9 @@ async fn deep_checks(
                 let body = String::from_utf8_lossy(&body.bytes);
                 let findings = page::analyze(&body, url);
                 scripts = page::same_origin_scripts(&body, url);
+                external_scripts = page::external_script_hosts(&body, url);
+                redirects = page::redirect_candidates(&body, url);
+                hints.collect(&body);
                 scan.log(
                     "page.analyzed",
                     &format!(
@@ -751,10 +779,16 @@ async fn deep_checks(
                 scan.findings.extend(findings);
             }
         }
-        discovery::exposures(scan, url, client, &scripts, cancel, progress).await?;
+        dns::dangling_scripts(scan, url, &external_scripts, cancel).await?;
+        discovery::exposures(scan, url, client, &scripts, &mut hints, cancel, progress).await?;
+        if !hints.is_empty() || !scan.config.external_hosts.is_empty() {
+            backends::check_all(scan, &hints, cancel).await?;
+            progress(scan);
+        }
     }
     if scan.config.active_checks {
         discovery::active(scan, url, client, cancel).await?;
+        discovery::open_redirect(scan, &redirects, client, cancel).await?;
         probes::http_redirect(scan, url, cancel).await?;
         progress(scan);
     }
@@ -801,6 +835,7 @@ mod tests {
             timeout_seconds: 2,
             discovery: false,
             active_checks: false,
+            external_hosts: vec![],
         }
     }
     #[tokio::test]
@@ -1103,6 +1138,52 @@ mod tests {
             .any(|c| c.detector_id == "page.content" && c.status == CheckStatus::NotRun));
         assert!(!format!("{s:?}").contains("abc123"));
     }
+    #[tokio::test]
+    async fn open_redirect_is_reported_only_where_the_site_follows_any_destination() {
+        let (url, seen, task) = routed_fixture(|path| {
+            if path == "/" {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 74\r\nConnection: close\r\n\r\n<a href=\"/sair?next=/home\">s</a><a href=\"/entrar?redirect=/painel\">e</a>  "
+            } else if path.starts_with("/sair?") {
+                "HTTP/1.1 302 Found\r\nLocation: https://qypher-redirect-check.invalid/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else if path.starts_with("/entrar?") {
+                "HTTP/1.1 302 Found\r\nLocation: /painel\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            }
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.active_checks = true;
+        c.max_requests = 250;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let open: Vec<&Finding> = s
+            .findings
+            .iter()
+            .filter(|f| f.detector_id == "active.open-redirect")
+            .collect();
+        assert_eq!(
+            open.len(),
+            1,
+            "{:?}",
+            s.findings
+                .iter()
+                .map(|f| &f.detector_id)
+                .collect::<Vec<_>>()
+        );
+        assert!(open[0].location.contains("/sair"));
+        assert!(
+            !open[0].location.contains("qypher-redirect-check"),
+            "o valor de teste não vai para o relatório"
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            seen.iter().any(|p| p.starts_with("/entrar?redirect=https")),
+            "{seen:?}"
+        );
+    }
     /// Resposta HTTP completa e estática (os fixtures exigem `&'static str`).
     fn leaked_response(status: &str, content_type: &str, body: String) -> &'static str {
         let response = format!(
@@ -1175,6 +1256,392 @@ mod tests {
             .checks
             .iter()
             .any(|c| c.detector_id == "exposure.env" && c.status == CheckStatus::Passed));
+    }
+    #[tokio::test]
+    async fn generic_200_page_that_mentions_php_is_not_reported_as_exposed() {
+        use std::sync::OnceLock;
+        static FALLBACK: OnceLock<&'static str> = OnceLock::new();
+        // Blog que responde 200 a qualquer caminho e fala de phpinfo() e <?php.
+        let (url, _seen, task) = routed_fixture(|_| {
+            FALLBACK.get_or_init(|| {
+                leaked_response(
+                    "200 OK",
+                    "text/html",
+                    "<!doctype html><html><head><title>Blog PHP</title></head><body><p>Nunca deixe phpinfo() público.</p><pre>&lt;?php phpinfo(); PHP Version, Configure Command</pre></body></html>".into(),
+                )
+            })
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.max_requests = 200;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let exposed: Vec<_> = s
+            .findings
+            .iter()
+            .filter(|f| {
+                f.detector_id.starts_with("exposure.") && f.detector_id != "exposure.security-txt"
+            })
+            .map(|f| f.detector_id.clone())
+            .collect();
+        assert!(exposed.is_empty(), "soft-404 gerou achados: {exposed:?}");
+        assert!(s.checks.iter().any(|c| c.detector_id == "exposure.phpinfo"
+            && c.status == CheckStatus::Passed
+            && c.reason.contains("caminho inexistente")));
+    }
+    #[tokio::test]
+    async fn chunks_declared_maps_and_inline_maps_are_all_covered() {
+        use std::sync::OnceLock;
+        static PAGE: OnceLock<&'static str> = OnceLock::new();
+        static INDEX: OnceLock<&'static str> = OnceLock::new();
+        static CHUNK: OnceLock<&'static str> = OnceLock::new();
+        static MAP: OnceLock<&'static str> = OnceLock::new();
+        static FALLBACK: OnceLock<&'static str> = OnceLock::new();
+        let (url, seen, task) = routed_fixture(|path| match path {
+            "/" => PAGE.get_or_init(|| {
+                leaked_response(
+                    "200 OK",
+                    "text/html",
+                    "<!doctype html><html><head><title>App</title><script type=\"module\" src=\"/assets/index.js\"></script></head><body></body></html>".into(),
+                )
+            }),
+            // O bundle principal só importa o chunk e declara o mapa em outra pasta.
+            "/assets/index.js" => INDEX.get_or_init(|| {
+                leaked_response(
+                    "200 OK",
+                    "text/javascript",
+                    "const load=()=>import(\"./chunk-a.js\");\n//# sourceMappingURL=maps/index.map\n".into(),
+                )
+            }),
+            // O chunk tem a chave e um source map embutido com um token no código original.
+            "/assets/chunk-a.js" => CHUNK.get_or_init(|| {
+                let source = concat!(r#"{"version":3,"sources":["a.ts"],"sourcesContent":["const t = 'gh"#, r#"p_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';"],"mappings":"AAAA"}"#);
+                let inline = base64(source.as_bytes());
+                leaked_response(
+                    "200 OK",
+                    "text/javascript",
+                    format!(concat!("export const k=\"sk", "_live_51H8aB2cD3eF4gH5iJ6kL7mN8\";\n//# sourceMappingURL=data:application/json;base64,{inline}\n"), inline = inline),
+                )
+            }),
+            "/assets/maps/index.map" => MAP.get_or_init(|| {
+                leaked_response(
+                    "200 OK",
+                    "application/json",
+                    r#"{"version":3,"sources":["index.ts"],"sourcesContent":["load()"],"mappings":"AAAA"}"#.into(),
+                )
+            }),
+            _ => FALLBACK.get_or_init(|| {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            }),
+        })
+        .await;
+        fn base64(data: &[u8]) -> String {
+            const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for chunk in data.chunks(3) {
+                let b = [
+                    chunk[0],
+                    *chunk.get(1).unwrap_or(&0),
+                    *chunk.get(2).unwrap_or(&0),
+                ];
+                let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+                for i in 0..4 {
+                    if i <= chunk.len() {
+                        out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+                    } else {
+                        out.push('=');
+                    }
+                }
+            }
+            out
+        }
+        let mut c = config(url);
+        c.discovery = true;
+        c.max_requests = 200;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let finding = |id: &str, path: &str| {
+            s.findings
+                .iter()
+                .any(|f| f.detector_id == id && f.location.contains(path))
+        };
+        assert!(
+            finding("page.bundle-secret", "/assets/chunk-a.js"),
+            "chunk seguido"
+        );
+        assert!(
+            finding("exposure.source-map", "/assets/maps/index.map"),
+            "mapa declarado"
+        );
+        assert!(
+            finding("exposure.source-map", "chunk-a.js#inline-source-map"),
+            "mapa embutido"
+        );
+        assert!(finding(
+            "exposure.source-map-secret",
+            "chunk-a.js#inline-source-map"
+        ));
+        let requested = seen.lock().unwrap().clone();
+        assert!(
+            !requested.iter().any(|p| p == "/assets/index.js.map"),
+            "com mapa declarado, não chuta <script>.map: {requested:?}"
+        );
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(
+            !json.contains("51H8aB2cD3eF4gH5iJ6kL7mN8") && !json.contains("I9j0K1l2M3n4O5p6Q7r8")
+        );
+    }
+    #[tokio::test]
+    async fn debug_headers_verbose_errors_and_graphql_introspection() {
+        let (url, seen, task) = routed_fixture(|path| match path {
+            "/" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Debug-Token: 1a2b3c\r\nVia: 1.1 app-01.internal\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<p>home</p>\r\n",
+            "/swagger.json" => "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 57\r\nConnection: close\r\n\r\nSQLSTATE[42S02]: Base table or view not found: 1146 users",
+            "/graphql" => "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 52\r\nConnection: close\r\n\r\n{\"data\":{\"__schema\":{\"queryType\":{\"name\":\"Query\"}}}}",
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.active_checks = true;
+        c.max_requests = 200;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let ids: Vec<&str> = s.findings.iter().map(|f| f.detector_id.as_str()).collect();
+        for id in [
+            "headers.debug-token",
+            "headers.internal-host",
+            "exposure.verbose-error",
+            "active.graphql-introspection",
+        ] {
+            assert!(ids.contains(&id), "{id} ausente em {ids:?}");
+        }
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("1a2b3c") && !json.contains("app-01.internal"));
+        assert!(
+            !seen.lock().unwrap().iter().any(|p| p == "/api/graphql"),
+            "parou no primeiro endpoint com introspecção"
+        );
+    }
+    fn raw(status: &str, headers: &str, body: &str) -> &'static str {
+        Box::leak(
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        )
+    }
+
+    #[tokio::test]
+    async fn authorized_backends_are_read_without_keeping_data() {
+        const PROJECT: &str = "abcdefghijklmnopqrst.supabase.co";
+        const OTHER: &str = "zzzzzzzzzzzzzzzzzzzz.supabase.co";
+        static ANON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let anon = ANON
+            .get_or_init(|| {
+                backends::test_jwt(
+                    r#"{"iss":"supabase","ref":"abcdefghijklmnopqrst","role":"anon"}"#,
+                )
+            })
+            .clone();
+        let (site, _, site_task) = routed_fixture(|path| match path {
+            "/" => {
+                let anon = ANON.get().unwrap();
+                let body = format!(
+                    r#"<html><head><title>App</title></head><body><script>const s=createClient("https://{PROJECT}","{anon}");s.from("profiles");s.from("posts");const f={{databaseURL:"https://app-default-rtdb.firebaseio.com",storageBucket:"app.appspot.com"}};</script></body></html>"#
+                );
+                Box::leak(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .into_boxed_str(),
+                )
+            }
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let (backend, backend_seen, backend_task) = routed_fixture(|path| match path {
+            "/rest/v1/" => raw("401 Unauthorized", "", r#"{"message":"no schema"}"#),
+            "/rest/v1/profiles?select=*&limit=1" => raw(
+                "206 Partial Content",
+                "Content-Range: 0-0/42\r\n",
+                r#"[{"id":1,"email":"pessoa@exemplo.com"}]"#,
+            ),
+            "/rest/v1/posts?select=*&limit=1" => raw("200 OK", "Content-Range: */0\r\n", "[]"),
+            "/storage/v1/bucket" => raw("200 OK", "", "[]"),
+            "/auth/v1/settings" => raw(
+                "200 OK",
+                "",
+                r#"{"disable_signup":false,"mailer_autoconfirm":true}"#,
+            ),
+            "/v0/b/app.appspot.com/o?maxResults=1" => raw(
+                "200 OK",
+                "",
+                r#"{"items":[{"name":"contrato.pdf","bucket":"app.appspot.com"}]}"#,
+            ),
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let (other, other_seen, other_task) = routed_fixture(|_| {
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+        })
+        .await;
+        {
+            let mut origins = backends::TEST_ORIGINS.lock().unwrap();
+            origins.insert(PROJECT.into(), backend.clone());
+            origins.insert("app.appspot.com".into(), backend.clone());
+            origins.insert(OTHER.into(), other.clone());
+        }
+        let mut c = config(site);
+        c.discovery = true;
+        c.max_requests = 200;
+        c.external_hosts = vec![PROJECT.into(), "app.appspot.com".into(), OTHER.into()];
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        site_task.abort();
+        backend_task.abort();
+        other_task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let by_id = |id: &str| s.findings.iter().find(|f| f.detector_id == id);
+        let rls = by_id("backend.supabase-rls").expect("tabela legível");
+        assert_eq!(rls.severity, Severity::High, "profiles é sensível");
+        assert!(rls.evidence.contains("profiles (42 linha(s))"));
+        assert!(!rls.evidence.contains("posts"), "tabela vazia não entra");
+        assert!(by_id("backend.supabase-signup").is_some());
+        assert_eq!(
+            by_id("backend.firebase-storage").unwrap().severity,
+            Severity::High
+        );
+        assert!(
+            by_id("backend.supabase-schema").is_none(),
+            "esquema fechado"
+        );
+        let detected = by_id("backend.firebase-detected").expect("RTDB sem consentimento");
+        assert_eq!(detected.severity, Severity::Info);
+        assert!(detected
+            .location
+            .contains("app-default-rtdb.firebaseio.com"));
+        assert!(
+            other_seen.lock().unwrap().is_empty(),
+            "host autorizado mas ausente do site nunca é contatado"
+        );
+        assert!(s.logs.iter().any(|l| l.event == "backend.not-detected"));
+        assert!(
+            backend_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|p| !p.contains(".json")),
+            "o banco não autorizado não recebe pedidos"
+        );
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains(&anon), "a chave pública não é guardada");
+        assert!(!json.contains("pessoa@exemplo.com") && !json.contains("contrato.pdf"));
+    }
+    #[tokio::test]
+    async fn inconclusive_backend_answers_never_count_as_safe() {
+        const PROJECT: &str = "bcdefghijklmnopqrstu.supabase.co";
+        const DATABASE: &str = "app2-default-rtdb.firebaseio.com";
+        const BUCKET: &str = "app2.appspot.com";
+        static PAGE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+        static HUGE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+        let anon = backends::test_jwt(r#"{"ref":"bcdefghijklmnopqrstu","role":"anon"}"#);
+        PAGE.get_or_init(|| {
+            let body = format!(
+                r#"<html><head><title>App</title></head><body><script>createClient("https://{PROJECT}","{anon}").from("orders");const f={{databaseURL:"https://{DATABASE}",storageBucket:"{BUCKET}"}};</script></body></html>"#
+            );
+            leaked_response("200 OK", "text/html", body)
+        });
+        let (site, _, site_task) = routed_fixture(|path| match path {
+            "/" => PAGE.get().unwrap(),
+            _ => {
+                "HTTP/1.1 404 Not Found
+Content-Length: 0
+Connection: close
+
+"
+            }
+        })
+        .await;
+        let (backend, _, backend_task) = routed_fixture(|path| match path {
+            "/rest/v1/" => raw("401 Unauthorized", "", "{}"),
+            "/rest/v1/orders?select=*&limit=1" => raw("500 Internal Server Error", "", "{}"),
+            "/storage/v1/bucket" => raw("200 OK", "", "[]"),
+            "/auth/v1/settings" => raw(
+                "200 OK",
+                "",
+                r#"{"disable_signup":true,"mailer_autoconfirm":false}"#,
+            ),
+            "/.json?shallow=true" => HUGE.get_or_init(|| {
+                let keys: Vec<String> = (0..9000).map(|i| format!(r#""no{i:05}":true"#)).collect();
+                raw("200 OK", "", &format!("{{{}}}", keys.join(",")))
+            }),
+            "/v0/b/app2.appspot.com/o?maxResults=1" => {
+                "HTTP/1.1 200 OK
+Content-Type: text/html
+Content-Length: 6
+Connection: close
+
+<html>"
+            }
+            _ => {
+                "HTTP/1.1 404 Not Found
+Content-Length: 0
+Connection: close
+
+"
+            }
+        })
+        .await;
+        {
+            let mut origins = backends::TEST_ORIGINS.lock().unwrap();
+            for host in [PROJECT, DATABASE, BUCKET] {
+                origins.insert(host.into(), backend.clone());
+            }
+        }
+        let mut c = config(site);
+        c.discovery = true;
+        c.max_requests = 200;
+        c.external_hosts = vec![PROJECT.into(), DATABASE.into(), BUCKET.into()];
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        site_task.abort();
+        backend_task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let summary = |id: &str, resource: &str| {
+            s.checks
+                .iter()
+                .filter(|c| c.detector_id == id && c.resource.ends_with(resource))
+                .map(|c| c.status.clone())
+                .collect::<Vec<_>>()
+        };
+        let rls = summary("backend.supabase-rls", "/rest/v1/");
+        assert!(
+            rls.contains(&CheckStatus::Error) && !rls.contains(&CheckStatus::Passed),
+            "erro 500 não pode virar 'nenhuma tabela legível': {rls:?}"
+        );
+        let database = s
+            .findings
+            .iter()
+            .find(|f| f.detector_id == "backend.firebase-database")
+            .expect("raiz maior que o limite de leitura é legível");
+        assert_eq!(database.severity, Severity::High);
+        assert!(
+            s.findings
+                .iter()
+                .all(|f| f.detector_id != "backend.firebase-storage"),
+            "200 sem JSON de listagem não é achado"
+        );
+        assert!(
+            s.checks
+                .iter()
+                .any(|c| c.detector_id == "backend.firebase-storage"
+                    && c.status == CheckStatus::Error)
+        );
+        assert!(!serde_json::to_string(&s).unwrap().contains("no00001"));
     }
     #[tokio::test]
     async fn tight_budget_keeps_high_value_probes_and_cuts_low_severity_paths() {

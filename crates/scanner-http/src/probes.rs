@@ -5,7 +5,8 @@
 //! trecho limitado, compara com assinaturas fixas e guarda apenas o veredito.
 
 use crate::discovery::{
-    check, omitted, read_for_check, redirects_away, scoped, send, text, unmatched, BODY_LIMIT,
+    check, omitted, read_for_check, redirects_away, scoped, send, text, unmatched,
+    NotFoundBaseline, BODY_LIMIT,
 };
 
 /// Bundles JavaScript de SPAs passam fácil de 1 MiB; segredos podem estar em qualquer ponto.
@@ -87,6 +88,27 @@ pub fn debug_signature(body: &str) -> Option<(&'static str, Severity)> {
             Severity::Low,
         ));
     }
+    if has("you have an error in your sql syntax")
+        || has("sqlstate[")
+        || has("unclosed quotation mark after the character string")
+        || has("pg::syntaxerror")
+        || has("pg::undefinedtable")
+        || has("syntax error at or near")
+        || has("ora-00933")
+        || has("ora-00942")
+        || has("ora-01756")
+        || has("sqlite3::sqlexception")
+    {
+        return Some((
+            "mensagem de erro do banco de dados com detalhes da consulta",
+            Severity::Medium,
+        ));
+    }
+    if (has("\"stack\":\"error") || has("\"stack\": \"error") || has("\"stacktrace\":"))
+        && (has(".js:") || has(".ts:") || has(".java:") || has(".py"))
+    {
+        return Some(("rastro de pilha em resposta JSON da API", Severity::Medium));
+    }
     if has("whitelabel error page") {
         return Some(("página de erro padrão do Spring Boot", Severity::Low));
     }
@@ -136,13 +158,14 @@ pub fn source_map_secrets(body: &[u8]) -> Vec<(&'static str, String, Severity)> 
     crate::page::secrets(&raw)
 }
 
-/// Pede um caminho inexistente e procura páginas de depuração ou rastros de pilha.
-pub async fn error_page(
+/// Pede um caminho inexistente e procura páginas de depuração ou rastros de pilha. Devolve a
+/// resposta como linha de base de soft-404 para o catálogo de exposição.
+pub(crate) async fn error_page(
     scan: &mut Scan,
     base: &Url,
     client: &Client,
     cancel: &CancellationToken,
-) -> Result<(), String> {
+) -> Result<Option<NotFoundBaseline>, String> {
     let id = "exposure.error-page";
     let marker: String = scan
         .id
@@ -151,16 +174,17 @@ pub async fn error_page(
         .take(8)
         .collect();
     let Some(target) = scoped(base, &scan.config, &format!("/qypher-inexistente-{marker}")) else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(response) = send(scan, client, cancel, id, Method::GET, &target, None).await? else {
-        return Ok(());
+        return Ok(None);
     };
     let status = response.status().as_u16();
     let Some(body) = read_for_check(scan, id, &target, response, 64 * 1024, cancel).await? else {
-        return Ok(());
+        return Ok(None);
     };
     let complete = body.complete;
+    let baseline = NotFoundBaseline::new(status, &body.bytes);
     let body = String::from_utf8_lossy(&body.bytes).into_owned();
     match debug_signature(&body) {
         Some((what, severity)) => {
@@ -215,7 +239,7 @@ pub async fn error_page(
             scan.checks.push(check(id, &target, verdict, &reason, None))
         }
     }
-    Ok(())
+    Ok(Some(baseline))
 }
 
 /// Diretórios comuns testados quanto à listagem automática de arquivos.
@@ -286,26 +310,97 @@ pub async fn directory_listings(
     Ok(())
 }
 
-/// Leak Hunter: lê até três bundles da mesma origem/prefixo, sem executar JavaScript.
-pub async fn script_bundles(
+/// Teto de bundles por auditoria (scripts da página + chunks descobertos nos próprios bundles).
+pub const MAX_BUNDLES: usize = 15;
+/// Teto de bytes de JavaScript lidos por auditoria.
+const BUNDLES_TOTAL_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Onde está o source map de um bundle.
+pub(crate) enum MapHint {
+    /// `SourceMap`/`X-SourceMap` ou comentário `sourceMappingURL` (mesma origem).
+    Declared(Url),
+    /// Mapa embutido no próprio bundle (`data:…;base64,`): sem requisição extra.
+    Inline(Vec<u8>),
+    /// Sem declaração: tenta `<script>.map`.
+    Guess(Url),
+}
+
+pub(crate) struct Bundle {
+    pub url: Url,
+    pub map: MapHint,
+}
+
+fn map_hint(script: &Url, headers: &reqwest::header::HeaderMap, body: &str) -> Option<MapHint> {
+    let declared = headers
+        .get("sourcemap")
+        .or_else(|| headers.get("x-sourcemap"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| crate::page::source_mapping_url(body).map(str::to_string));
+    match declared {
+        Some(value) if value.starts_with("data:") => {
+            let (meta, data) = value.split_once(',')?;
+            if !meta.ends_with(";base64") || data.len() > SOURCE_MAP_LIMIT * 2 {
+                return None;
+            }
+            scanner_core::secrets::base64_decode(data).map(MapHint::Inline)
+        }
+        Some(value) => {
+            let url = script.join(value.trim()).ok()?;
+            (url.origin() == script.origin()).then_some(MapHint::Declared(url))
+        }
+        None => {
+            let mut guess = script.clone();
+            guess.set_path(&format!("{}.map", script.path()));
+            Some(MapHint::Guess(guess))
+        }
+    }
+}
+
+/// Lê os bundles da própria origem e segue os chunks citados neles (busca em largura, mesma
+/// origem, até `cap` arquivos e 16 MiB no total). Procura segredos em cada um e devolve onde
+/// está o source map de cada bundle lido.
+pub(crate) async fn script_bundles(
     scan: &mut Scan,
     scripts: &[Url],
+    base: &Url,
+    cap: usize,
+    hints: &mut crate::backends::Hints,
     client: &Client,
     cancel: &CancellationToken,
-) -> Result<(), String> {
+) -> Result<Vec<Bundle>, String> {
     let id = "page.bundle-secret";
-    for script in scripts.iter().take(3) {
-        let mut target = script.clone();
+    let mut queue: std::collections::VecDeque<Url> = std::collections::VecDeque::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let normalize = |u: &Url| {
+        let mut target = u.clone();
         target.set_query(None);
         target.set_fragment(None);
+        target
+    };
+    for script in scripts {
+        let target = normalize(script);
+        if seen.insert(target.path().to_string()) {
+            queue.push_back(target);
+        }
+    }
+    let mut bundles = vec![];
+    let mut fetched = 0usize;
+    let mut total = 0usize;
+    let mut chunks_found = 0usize;
+    while let Some(target) = queue.pop_front() {
+        if fetched >= cap || total >= BUNDLES_TOTAL_LIMIT {
+            break;
+        }
+        fetched += 1;
         let Some(response) = send(scan, client, cancel, id, Method::GET, &target, None).await?
         else {
             continue;
         };
         let status = response.status().as_u16();
         let away = redirects_away(&target, response.headers());
-        if response
-            .headers()
+        let headers = response.headers().clone();
+        if headers
             .get("content-type")
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.to_ascii_lowercase().contains("text/html"))
@@ -319,21 +414,44 @@ pub async fn script_bundles(
             ));
             continue;
         }
-        let Some(body) = read_for_check(scan, id, &target, response, BUNDLE_LIMIT, cancel).await?
-        else {
+        let limit = BUNDLE_LIMIT.min(BUNDLES_TOTAL_LIMIT - total);
+        let Some(body) = read_for_check(scan, id, &target, response, limit, cancel).await? else {
             continue;
         };
+        total += body.bytes.len();
+        let source = String::from_utf8_lossy(&body.bytes);
+        if status == 200 {
+            hints.collect(&source);
+        }
         let matched = if status == 200 {
-            crate::page::secrets(&String::from_utf8_lossy(&body.bytes))
+            crate::page::secrets(&source)
         } else {
             vec![]
         };
+        if status == 200 {
+            if let Some(map) = map_hint(&target, &headers, &source) {
+                bundles.push(Bundle {
+                    url: target.clone(),
+                    map,
+                });
+            }
+            for chunk in crate::page::chunk_references(&source, &target, base) {
+                if seen.len() >= cap * 4 {
+                    break;
+                }
+                let chunk = normalize(&chunk);
+                if scan.config.check_url(&chunk).is_ok() && seen.insert(chunk.path().to_string()) {
+                    chunks_found += 1;
+                    queue.push_back(chunk);
+                }
+            }
+        }
         if matched.is_empty() {
             // Aqui a leitura parcial pesa de verdade: um segredo pode estar depois do limite.
             let (verdict, reason) = if status == 200 && !body.complete {
                 (
                     CheckStatus::Error,
-                    "Bundle acima de 4 MiB: só o início foi analisado; cobertura parcial."
+                    "Bundle acima do limite de leitura: só o início foi analisado; cobertura parcial."
                         .to_string(),
                 )
             } else {
@@ -351,7 +469,7 @@ pub async fn script_bundles(
                 .map(|(kind, hint, _)| format!("{kind} [{hint}]"))
                 .collect::<Vec<_>>()
                 .join("; ");
-            let mut finding = Finding::at(id, target.as_str(), "Possível segredo privado em bundle JavaScript público", Severity::High,
+            let mut finding = Finding::at(id, target.as_str(), "Possível segredo privado em bundle JavaScript público", crate::page::worst(&matched),
                 &evidence,
                 "O padrão pode ser uma credencial privada incluída no build público. Sua validade não foi testada; fixtures e exemplos podem ser falsos positivos.",
                 "Confirme sem divulgar o valor. Se for segredo real, revogue/rotacione, remova do build e mova o acesso privilegiado para o servidor. Não trate configurações públicas Firebase/Supabase como credenciais privadas por si só.",
@@ -359,7 +477,7 @@ pub async fn script_bundles(
             finding.category = "Leak Hunter / JavaScript".into();
             finding.confidence = "heuristic".into();
             finding.classification = "potential".into();
-            finding.detector_version = "1.0.1".into();
+            finding.detector_version = "1.1.0".into();
             scan.findings.push(finding.clone());
             scan.checks.push(check(
                 id,
@@ -371,22 +489,156 @@ pub async fn script_bundles(
             scan.log("leaks.bundle", "Padrão privado em bundle autorizado; somente metadados sanitizados foram registrados.", LogLevel::Warn);
         }
     }
-    Ok(())
+    let left = queue.len();
+    scan.log(
+        "leaks.bundles",
+        &format!(
+            "{fetched} bundle(s) JavaScript lido(s), {chunks_found} chunk(s) descoberto(s) nos próprios bundles{}.",
+            if left > 0 {
+                format!("; {left} ficaram fora pelo limite desta auditoria")
+            } else {
+                String::new()
+            }
+        ),
+        LogLevel::Info,
+    );
+    Ok(bundles)
 }
 
-/// Verifica se os scripts da própria origem publicam o source map correspondente.
-pub async fn source_maps(
+/// Avalia um source map já obtido (baixado ou embutido) e registra os achados.
+fn evaluate_map(
     scan: &mut Scan,
-    scripts: &[Url],
+    target: &Url,
+    status: u16,
+    away: bool,
+    body: &crate::discovery::BodyRead,
+    inline: bool,
+) {
+    let id = "exposure.source-map";
+    // A assinatura fica no início do JSON: mapas grandes (o caso comum) também confirmam.
+    let exposed = status == 200 && source_map_signature(&body.bytes);
+    if !exposed {
+        let (verdict, reason) = unmatched(
+            status,
+            body.complete,
+            "nenhuma assinatura de source map observada",
+            away,
+        );
+        scan.checks.push(check(id, target, verdict, &reason, None));
+        return;
+    }
+    let evidence = if inline {
+        format!(
+            "O bundle {} traz o source map embutido (sourceMappingURL=data:…).",
+            target.path()
+        )
+    } else {
+        format!("GET {} devolveu um source map válido.", target.path())
+    };
+    let mut f = Finding::at(
+        id,
+        target.as_str(),
+        "Source map publicado em produção",
+        Severity::Low,
+        &evidence,
+        "O código-fonte original do front-end pode ser reconstruído, com comentários, nomes internos, rotas de API e eventuais segredos embutidos no build.",
+        "Não publique arquivos .map em produção (nem mapas embutidos no bundle), ou restrinja o acesso e envie os source maps só para a ferramenta de monitoramento de erros.",
+        A05_REF,
+    );
+    f.category = "Exposição".into();
+    f.confidence = "confirmed".into();
+    f.classification = "exposure".into();
+    scan.findings.push(f.clone());
+    scan.checks.push(check(
+        id,
+        target,
+        CheckStatus::Finding,
+        "Source map reconhecido.",
+        Some(f),
+    ));
+    // Segredos embutidos no código-fonte original (sourcesContent): achado separado.
+    let leaked = source_map_secrets(&body.bytes);
+    let secret_id = "exposure.source-map-secret";
+    if !leaked.is_empty() {
+        let evidence = leaked
+            .iter()
+            .map(|(label, hint, _)| format!("{label} [{hint}]"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut sf = Finding::at(
+            secret_id,
+            target.as_str(),
+            "Possível segredo embutido em source map exposto",
+            crate::page::worst(&leaked),
+            &format!("O source map {} inclui o código-fonte original com possível credencial: {evidence}.", target.path()),
+            "O source map publicado embute o código-fonte (sourcesContent), que pode conter chaves, tokens ou strings de conexão. A validade não foi testada: exemplos e credenciais revogadas são falsos positivos.",
+            "Remova arquivos .map de produção e rotacione qualquer segredo que estava no bundle. Mantenha segredos apenas no servidor ou em um cofre.",
+            A05_REF,
+        );
+        sf.category = "Exposição".into();
+        sf.confidence = "heuristic".into();
+        sf.classification = "potential".into();
+        sf.detector_version = "1.0.0".into();
+        scan.findings.push(sf.clone());
+        scan.checks.push(check(
+            secret_id,
+            target,
+            CheckStatus::Finding,
+            "Possível segredo observado no sourcesContent.",
+            Some(sf),
+        ));
+    } else {
+        // Registro explícito: permite à comparação marcar o segredo como resolvido.
+        scan.checks.push(check(
+            secret_id,
+            target,
+            if body.complete {
+                CheckStatus::Passed
+            } else {
+                CheckStatus::Error
+            },
+            if body.complete {
+                "Nenhum segredo reconhecido no sourcesContent."
+            } else {
+                "Source map acima de 2 MiB: só o início do sourcesContent foi analisado."
+            },
+            None,
+        ));
+    }
+}
+
+/// Verifica os source maps dos bundles lidos: o declarado (header ou comentário), o embutido
+/// (sem requisição) ou, sem declaração, `<script>.map`.
+pub(crate) async fn source_maps(
+    scan: &mut Scan,
+    bundles: &[Bundle],
     client: &Client,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
     let id = "exposure.source-map";
-    for script in scripts.iter().take(3) {
-        let mut target = script.clone();
-        target.set_query(None);
-        target.set_fragment(None);
-        target.set_path(&format!("{}.map", script.path()));
+    let mut requested: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for bundle in bundles {
+        let target = match &bundle.map {
+            MapHint::Inline(bytes) => {
+                let body = crate::discovery::BodyRead {
+                    complete: bytes.len() <= SOURCE_MAP_LIMIT,
+                    bytes: bytes[..bytes.len().min(SOURCE_MAP_LIMIT)].to_vec(),
+                };
+                let mut target = bundle.url.clone();
+                target.set_fragment(Some("inline-source-map"));
+                evaluate_map(scan, &target, 200, false, &body, true);
+                continue;
+            }
+            MapHint::Declared(url) | MapHint::Guess(url) => {
+                let mut target = url.clone();
+                target.set_query(None);
+                target.set_fragment(None);
+                target
+            }
+        };
+        if !requested.insert(target.path().to_string()) {
+            continue;
+        }
         let Some(response) = send(scan, client, cancel, id, Method::GET, &target, None).await?
         else {
             continue;
@@ -398,88 +650,7 @@ pub async fn source_maps(
         else {
             continue;
         };
-        // A assinatura fica no início do JSON: mapas grandes (o caso comum) também confirmam.
-        let exposed = status == 200 && source_map_signature(&body.bytes);
-        if exposed {
-            let mut f = Finding::at(
-                id,
-                target.as_str(),
-                "Source map publicado em produção",
-                Severity::Low,
-                &format!("GET {} devolveu um source map válido.", target.path()),
-                "O código-fonte original do front-end pode ser reconstruído, com comentários, nomes internos, rotas de API e eventuais segredos embutidos no build.",
-                "Não publique arquivos .map em produção, ou restrinja o acesso e envie os source maps só para a ferramenta de monitoramento de erros.",
-                A05_REF,
-            );
-            f.category = "Exposição".into();
-            f.confidence = "confirmed".into();
-            f.classification = "exposure".into();
-            scan.findings.push(f.clone());
-            scan.checks.push(check(
-                id,
-                &target,
-                CheckStatus::Finding,
-                "Source map reconhecido.",
-                Some(f),
-            ));
-            // Segredos embutidos no código-fonte original (sourcesContent): achado separado.
-            let leaked = source_map_secrets(&body.bytes);
-            if leaked.iter().any(|(_, _, s)| *s == Severity::High) {
-                let secret_id = "exposure.source-map-secret";
-                let evidence = leaked
-                    .iter()
-                    .map(|(label, hint, _)| format!("{label} [{hint}]"))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                let mut sf = Finding::at(
-                    secret_id,
-                    target.as_str(),
-                    "Possível segredo embutido em source map exposto",
-                    Severity::High,
-                    &format!("O source map {} inclui o código-fonte original com possível credencial: {evidence}.", target.path()),
-                    "O source map publicado embute o código-fonte (sourcesContent), que pode conter chaves, tokens ou strings de conexão. A validade não foi testada: exemplos e credenciais revogadas são falsos positivos.",
-                    "Remova arquivos .map de produção e rotacione qualquer segredo que estava no bundle. Mantenha segredos apenas no servidor ou em um cofre.",
-                    A05_REF,
-                );
-                sf.category = "Exposição".into();
-                sf.confidence = "heuristic".into();
-                sf.classification = "potential".into();
-                sf.detector_version = "1.0.0".into();
-                scan.findings.push(sf.clone());
-                scan.checks.push(check(
-                    secret_id,
-                    &target,
-                    CheckStatus::Finding,
-                    "Possível segredo observado no sourcesContent.",
-                    Some(sf),
-                ));
-            } else {
-                // Registro explícito: permite à comparação marcar o segredo como resolvido.
-                scan.checks.push(check(
-                    "exposure.source-map-secret",
-                    &target,
-                    if body.complete {
-                        CheckStatus::Passed
-                    } else {
-                        CheckStatus::Error
-                    },
-                    if body.complete {
-                        "Nenhum segredo reconhecido no sourcesContent."
-                    } else {
-                        "Source map acima de 2 MiB: só o início do sourcesContent foi analisado."
-                    },
-                    None,
-                ));
-            }
-        } else {
-            let (verdict, reason) = unmatched(
-                status,
-                body.complete,
-                "nenhuma assinatura de source map observada",
-                away,
-            );
-            scan.checks.push(check(id, &target, verdict, &reason, None));
-        }
+        evaluate_map(scan, &target, status, away, &body, false);
     }
     Ok(())
 }
@@ -637,6 +808,7 @@ mod tests {
             timeout_seconds: 2,
             discovery: true,
             active_checks: false,
+            external_hosts: vec![],
         };
         let mut scan = Scan::new(config);
         let client = Client::builder()
@@ -644,12 +816,16 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
+        let base = target.clone();
         script_bundles(
             &mut scan,
             &[
                 target,
                 Url::parse("https://outside.invalid/bundle.js").unwrap(),
             ],
+            &base,
+            MAX_BUNDLES,
+            &mut crate::backends::Hints::default(),
             &client,
             &CancellationToken::new(),
         )
@@ -683,6 +859,7 @@ mod tests {
             timeout_seconds: 2,
             discovery: false,
             active_checks: true,
+            external_hosts: vec![],
         });
         http_redirect(&mut scan, &url, &CancellationToken::new())
             .await

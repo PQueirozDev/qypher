@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 uuid.workspace = true
 scanner-core = { path = "../scanner-core" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
@@ -17,7 +18,7 @@ url.workspace = true
 x509-parser = "0.18"
 # Só para identificar o motivo de uma falha de certificado (mesma versão usada pelo reqwest).
 rustls = { version = "0.23", default-features = false, features = ["std"] }
+hickory-resolver = { version = "0.25", default-features = false, features = ["tokio", "system-config"] }
 
 [dev-dependencies]
-serde_json.workspace = true
 

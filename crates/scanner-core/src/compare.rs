@@ -94,6 +94,7 @@ mod tests {
             timeout_seconds: 5,
             discovery: false,
             active_checks: false,
+            external_hosts: vec![],
         });
         before.started_at = "2026-01-01T00:00:00Z".into();
         before.status = ScanStatus::Completed;

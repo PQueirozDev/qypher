@@ -2,6 +2,12 @@
 
 Status: MVP em implementação · decisão inicial: 14/11/2026 · versão do produto: 0.1.0.
 
+## Decisão de 10/12/2026: só terminal
+
+O Qypher passa a ser distribuído só como o CLI `qypher` (`crates/qypher-cli`), instalado por `install.ps1`/`install.sh` a partir das releases do GitHub. O aplicativo desktop (Tauri, React e o histórico em SQLite) foi descontinuado: as seções abaixo que falam dele, da WebView, dos comandos IPC e de `scanner-storage` são registro histórico.
+
+O que continua valendo: os crates `scanner-core` (autorização, política de rede, taxonomia), `scanner-http` (transporte, detectores, DNS, descoberta, testes ativos), `scanner-source` e `scanner-report` são o motor, e o CLI só os orquestra. O histórico do CLI é um relatório JSON por auditoria na pasta de dados do usuário (veja `crates/qypher-cli/src/history.rs`), sem banco. As travas de rede, o orçamento de requisições e a autorização por alvo e por host de back-end descritos aqui valem igualmente no terminal.
+
 ## Objetivo e limites
 
 Aplicativo desktop local-first para auditorias autorizadas de aplicações web. O primeiro incremento executa um GET limitado e seus redirecionamentos no mesmo escopo, inspeciona HTTP/TLS e mantém projetos e execuções em SQLite. Não há exploração, crawling, submissão de formulários, autenticação, telemetria, serviços pagos ou execução de scripts do alvo. Ausência de um cabeçalho é uma oportunidade de hardening, não prova de exploração.
@@ -56,7 +62,7 @@ O histórico armazena JSON versionado dentro de tabelas relacionais de projetos/
 2. Escopo: origem exata (scheme/host/porta) e prefixo de caminho em fronteira de segmento. Cada redirecionamento é validado antes da requisição; não há navegação automática.
 3. DNS resolvido a cada salto, com timeout e cancelamento; todos os endereços precisam ser permitidos. A conexão usa os IPs validados, preservando SNI/host. Proxies de ambiente ficam desativados para não contornar a política.
 4. Loopback/rede privada requerem opção adicional explícita. Metadados de nuvem, link-local, multicast, unspecified, faixas reservadas e IPv4 mapeado malicioso são bloqueados mesmo nesse modo. TLS inválido nunca é ignorado.
-5. Uma execução por aplicativo; GET somente; até 100 requisições (Quick Scan usa poucas, a varredura profunda mais); até 5 redirecionamentos; timeout de 2–30 s por operação; corpo lido em memória com limite e descartado. A fase de descoberta usa no máximo 4 conexões simultâneas. Redirecionamento canônico (http→https, www) é seguido; outra origem exige nova autorização. Cancelamento por token interrompe rede e DNS.
+5. Uma execução por aplicativo; GET somente (exceto OPTIONS/TRACE e o POST de introspecção GraphQL dos testes ativos); até 250 requisições (Quick Scan usa poucas, a varredura profunda mais); até 5 redirecionamentos; timeout de 2–30 s por operação; corpo lido em memória com limite e descartado. A fase de descoberta usa no máximo 4 conexões simultâneas. Redirecionamento canônico (http→https, www) é seguido; outra origem exige nova autorização. Cancelamento por token interrompe rede e DNS.
 6. Não guardar valores de Set-Cookie, Authorization ou conteúdo do corpo. Evidências usam nomes de cookies e resumos; campos de servidor são limitados e sanitizados. Exportação redige URLs por padrão.
 7. CSP Tauri restritiva; nenhum remote URL na WebView, shell ou fs genérico. Caminhos de exportação vêm do diálogo nativo. Resultados não entram em `innerHTML` nem são executados.
 8. MVP sem credenciais ou scans autenticados. Uma futura implementação deve usar keyring do SO e jamais incluir segredos em snapshots/exportações.
@@ -84,6 +90,6 @@ Windows primeiro (NSIS por usuário, sem privilégio de administrador). Linux Ap
 
 ## Decisões futuras
 
-A revisão desktop está em [WORKBENCH.md](WORKBENCH.md): shell com controles nativos, console sem shell arbitrário e novo `scanner-source` com persistência em migration 002. SAST lexical, segredos, indicadores e inventário são locais; OSV e ClamAV são opcionais, com cobertura própria. A análise de cópias locais do GitHub não usa checkout/execução de scripts. Esses componentes não substituem a avaliação semântica/manual de todas as classes de falha.
+A revisão desktop está em WORKBENCH.md (removido com o app desktop): shell com controles nativos, console sem shell arbitrário e novo `scanner-source` com persistência em migration 002. SAST lexical, segredos, indicadores e inventário são locais; OSV e ClamAV são opcionais, com cobertura própria. A análise de cópias locais do GitHub não usa checkout/execução de scripts. Esses componentes não substituem a avaliação semântica/manual de todas as classes de falha.
 
 Validar contribuições externas antes de aceitar plugins executáveis; escolher sandbox e empacotamento do Playwright/axe-core; integrar ZAP passivo; keyring para autenticação; rever política de retenção/criptografia em disco conforme o modelo de ameaça. Licença inicial Apache-2.0, por oferecer concessão explícita de patentes. Nenhuma publicação ou assinatura oficial acontece automaticamente.

@@ -1,0 +1,958 @@
+//! Saída no terminal: cabeçalho e progresso no stderr, resumo no stdout.
+//!
+//! Três conjuntos de símbolos (`term::Glyphs`): completo no Windows Terminal e no VS Code,
+//! básico no console clássico do Windows (só símbolos que toda fonte de console desenha) e
+//! ASCII fora de um terminal, para logs de CI e arquivos.
+use crate::term::{self, Glyphs, Stream};
+use scanner_core::{Finding, Scan, ScanStatus, Severity};
+use std::io::Write;
+
+pub struct Icons {
+    pub logo: &'static str,
+    pub ok: &'static str,
+    pub fail: &'static str,
+    pub warn: &'static str,
+    pub bullet: &'static str,
+    pub arrow: &'static str,
+    pub item: &'static str,
+    pub tip: &'static str,
+    pub severity: &'static str,
+    pub info: &'static str,
+    pub new: &'static str,
+    pub resolved: &'static str,
+    pub same: &'static str,
+    pub unknown: &'static str,
+    pub bar_on: &'static str,
+    pub bar_off: &'static str,
+    pub spinner: &'static [&'static str],
+    /// Cantos e linhas da caixa: ┌ ┐ └ ┘ ─ │
+    pub frame: [&'static str; 6],
+    pub ellipsis: &'static str,
+}
+
+pub static RICH: Icons = Icons {
+    logo: "◆",
+    ok: "✔",
+    fail: "✖",
+    warn: "▲",
+    bullet: "•",
+    arrow: "→",
+    item: "▸",
+    tip: "★",
+    severity: "●",
+    info: "○",
+    new: "✚",
+    resolved: "✔",
+    same: "↻",
+    unknown: "?",
+    bar_on: "█",
+    bar_off: "░",
+    spinner: &["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"],
+    frame: ["╭", "╮", "╰", "╯", "─", "│"],
+    ellipsis: "…",
+};
+
+pub static BASIC: Icons = Icons {
+    logo: "♦",
+    ok: "√",
+    fail: "x",
+    warn: "▲",
+    bullet: "•",
+    arrow: "→",
+    item: "►",
+    tip: "»",
+    severity: "■",
+    info: "·",
+    new: "+",
+    resolved: "√",
+    same: "=",
+    unknown: "?",
+    bar_on: "█",
+    bar_off: "░",
+    spinner: &["|", "/", "-", "\\"],
+    frame: ["┌", "┐", "└", "┘", "─", "│"],
+    ellipsis: "…",
+};
+
+pub static ASCII: Icons = Icons {
+    logo: "*",
+    ok: "OK",
+    fail: "x",
+    warn: "!",
+    bullet: "*",
+    arrow: "->",
+    item: "-",
+    tip: ">>",
+    severity: "*",
+    info: "-",
+    new: "+",
+    resolved: "OK",
+    same: "=",
+    unknown: "?",
+    bar_on: "#",
+    bar_off: "-",
+    spinner: &["|", "/", "-", "\\"],
+    frame: ["+", "+", "+", "+", "-", "|"],
+    ellipsis: "...",
+};
+
+// Paleta do Qypher (a mesma do app desktop e do site: creme e dourado sobre fundo escuro).
+const ACCENT: (u8, u8, u8) = (233, 217, 166);
+const LIGHT: (u8, u8, u8) = (255, 248, 226);
+const MUTED: (u8, u8, u8) = (138, 130, 115);
+const FRAME: (u8, u8, u8) = (92, 84, 66);
+const INK: (u8, u8, u8) = (20, 18, 14);
+const ECHO_BG: (u8, u8, u8) = (40, 37, 30);
+const TEAL: (u8, u8, u8) = (143, 199, 180);
+const GREEN: (u8, u8, u8) = (150, 204, 132);
+const ORANGE: (u8, u8, u8) = (232, 164, 90);
+const RED: (u8, u8, u8) = (239, 107, 91);
+
+/// Vermelho → laranja → verde, para `t` de 0 a 1.
+fn gradient(t: f32) -> (u8, u8, u8) {
+    let mix = |a: (u8, u8, u8), b: (u8, u8, u8), t: f32| {
+        let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        (f(a.0, b.0), f(a.1, b.1), f(a.2, b.2))
+    };
+    if t < 0.5 {
+        mix(RED, ORANGE, t * 2.0)
+    } else {
+        mix(ORANGE, GREEN, (t - 0.5) * 2.0)
+    }
+}
+
+pub fn icons_for(glyphs: Glyphs) -> &'static Icons {
+    match glyphs {
+        Glyphs::Rich => &RICH,
+        Glyphs::Basic => &BASIC,
+        Glyphs::Ascii => &ASCII,
+    }
+}
+
+pub struct Style {
+    color: bool,
+    /// Cor de 24 bits: paleta da marca (creme/dourado do app) em vez das 16 cores básicas.
+    truecolor: bool,
+    /// Largura para quebrar linhas; `None` fora de um terminal (pipe, arquivo).
+    width: Option<usize>,
+    pub icons: &'static Icons,
+}
+
+impl Style {
+    pub fn for_stream(stream: Stream) -> Self {
+        Self {
+            color: term::color(stream),
+            truecolor: term::truecolor(stream),
+            width: term::width(stream),
+            icons: icons_for(term::glyphs(stream)),
+        }
+    }
+    #[cfg(test)]
+    pub fn plain(width: Option<usize>) -> Self {
+        Self {
+            color: false,
+            truecolor: false,
+            width,
+            icons: &ASCII,
+        }
+    }
+    pub fn is_terminal(&self) -> bool {
+        self.width.is_some()
+    }
+    fn paint(&self, code: &str, text: &str) -> String {
+        if self.color {
+            format!("\x1b[{}m{text}\x1b[0m", self.sgr(code))
+        } else {
+            text.to_string()
+        }
+    }
+    /// Traduz os códigos básicos (31, 2, 43…) e os nomes da marca (`accent`, `frame`, `echo`)
+    /// para a paleta do Qypher em cor de 24 bits; sem ela, para as 16 cores do terminal.
+    fn sgr(&self, code: &str) -> String {
+        let rgb = |layer: u8, (r, g, b): (u8, u8, u8)| format!("{layer};2;{r};{g};{b}");
+        code.split(';')
+            .map(|part| match (self.truecolor, part) {
+                (true, "2") => rgb(38, MUTED),
+                (true, "30") => rgb(38, INK),
+                (true, "31") => rgb(38, RED),
+                (true, "32") => rgb(38, GREEN),
+                (true, "33") => rgb(38, ORANGE),
+                (true, "36") => rgb(38, TEAL),
+                (true, "97") => rgb(38, LIGHT),
+                (true, "41") => rgb(48, RED),
+                (true, "42") => rgb(48, GREEN),
+                (true, "43") => rgb(48, ORANGE),
+                (true, "46") => rgb(48, TEAL),
+                (true, "47") => rgb(48, MUTED),
+                (true, "accent") => rgb(38, ACCENT),
+                (true, "frame") => rgb(38, FRAME),
+                (true, "echo") => format!("{};{}", rgb(48, ECHO_BG), rgb(38, LIGHT)),
+                (false, "accent") => "33".into(),
+                (false, "frame") => "2".into(),
+                (false, "echo") => "1".into(),
+                (_, other) => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+    pub fn accent(&self, text: &str) -> String {
+        self.paint("accent", text)
+    }
+    /// Bordas de caixas e réguas.
+    pub fn frame(&self, text: &str) -> String {
+        self.paint("frame", text)
+    }
+    /// Fundo discreto para o que a pessoa digitou.
+    pub fn echo(&self, text: &str) -> String {
+        self.paint("echo", text)
+    }
+    pub fn color_enabled(&self) -> bool {
+        self.color
+    }
+    /// Selo da severidade: ` ALTA ` em fundo vermelho, ` MÉDIA ` laranja…
+    pub fn badge(&self, severity: &Severity) -> String {
+        let (code, label) = match severity {
+            Severity::High => ("1;30;41", "ALTA"),
+            Severity::Medium => ("1;30;43", "MÉDIA"),
+            Severity::Low => ("1;30;46", "BAIXA"),
+            Severity::Info | Severity::Unrated => ("30;47", "INFO"),
+        };
+        if self.color {
+            self.paint(code, &format!(" {label} "))
+        } else {
+            format!("[{label}]")
+        }
+    }
+    /// Barra do índice (0–100) com degradê do vermelho ao verde.
+    pub fn gauge(&self, score: u8) -> String {
+        const CELLS: usize = 20;
+        let filled = (score.min(100) as usize * CELLS + 50) / 100;
+        let (on, off) = (self.icons.bar_on, self.icons.bar_off);
+        if !self.color {
+            return format!("{}{}", on.repeat(filled), off.repeat(CELLS - filled));
+        }
+        let mut out = String::new();
+        for i in 0..CELLS {
+            if i >= filled {
+                out.push_str(&format!("\x1b[{}m{off}", self.sgr("frame")));
+            } else if self.truecolor {
+                let (r, g, b) = gradient(i as f32 / (CELLS - 1) as f32);
+                out.push_str(&format!("\x1b[38;2;{r};{g};{b}m{on}"));
+            } else {
+                let code = match score {
+                    80.. => "32",
+                    60..=79 => "33",
+                    _ => "31",
+                };
+                out.push_str(&format!("\x1b[{code}m{on}"));
+            }
+        }
+        out.push_str("\x1b[0m");
+        out
+    }
+    /// Profundidade de cor para a pixel art; `None` fora de um terminal.
+    pub fn art_depth(&self) -> Option<crate::art::Depth> {
+        if !self.is_terminal() || std::ptr::eq(self.icons, &ASCII) {
+            return None;
+        }
+        Some(if self.truecolor {
+            crate::art::Depth::True
+        } else if self.color {
+            crate::art::Depth::Palette256
+        } else {
+            crate::art::Depth::Mono
+        })
+    }
+    pub fn bold(&self, text: &str) -> String {
+        self.paint("1", text)
+    }
+    pub fn dim(&self, text: &str) -> String {
+        self.paint("2", text)
+    }
+    pub fn green(&self, text: &str) -> String {
+        self.paint("32", text)
+    }
+    pub fn red(&self, text: &str) -> String {
+        self.paint("31", text)
+    }
+    pub fn yellow(&self, text: &str) -> String {
+        self.paint("33", text)
+    }
+    pub fn cyan(&self, text: &str) -> String {
+        self.paint("36", text)
+    }
+    fn severity_color(severity: &Severity) -> &'static str {
+        match severity {
+            Severity::High => "1;31",
+            Severity::Medium => "1;33",
+            Severity::Low => "36",
+            Severity::Info | Severity::Unrated => "2",
+        }
+    }
+    /// Ícone colorido da severidade.
+    pub fn severity_icon(&self, severity: &Severity) -> String {
+        let icon = match severity {
+            Severity::Info | Severity::Unrated => self.icons.info,
+            _ => self.icons.severity,
+        };
+        self.paint(Self::severity_color(severity), icon)
+    }
+    /// Nota do índice como selo colorido: verde (A, B), amarelo (C), vermelho (D, F).
+    pub fn grade(&self, grade: &str) -> String {
+        if !self.color {
+            return format!("[{grade}]");
+        }
+        let code = match grade {
+            "A" | "B" => "1;30;42",
+            "C" => "1;30;43",
+            _ => "1;97;41",
+        };
+        self.paint(code, &format!(" {grade} "))
+    }
+    /// Largura útil para réguas e caixas.
+    fn rule_width(&self) -> usize {
+        self.width.map_or(60, |w| w.saturating_sub(1).clamp(20, 78))
+    }
+    /// Régua de seção: `── ALTA · 2 ──────`.
+    pub fn rule(&self, label: &str, code: &str) -> String {
+        self.section(&self.paint(code, label), label.chars().count())
+    }
+    /// Régua com um rótulo já pintado, de largura visível `visible`.
+    pub fn section(&self, painted: &str, visible: usize) -> String {
+        let h = self.icons.frame[4];
+        let rest = self.rule_width().saturating_sub(visible + 4);
+        format!(
+            "{} {painted} {}\n",
+            self.frame(&h.repeat(2)),
+            self.frame(&h.repeat(rest))
+        )
+    }
+    /// Caixa com uma linha de título e linhas de conteúdo (`rótulo`, valor).
+    pub fn boxed(&self, title: &str, rows: &[(&str, String)]) -> String {
+        let [tl, tr, bl, br, h, v] = self.icons.frame;
+        let label = rows
+            .iter()
+            .map(|(l, _)| l.chars().count())
+            .max()
+            .unwrap_or(0);
+        let mut lines: Vec<(String, String)> =
+            vec![(title.to_string(), self.accent(&self.bold(title)))];
+        for (name, value) in rows {
+            let plain = format!("  {name:<label$}  {value}");
+            let painted = format!("  {}  {value}", self.dim(&format!("{name:<label$}")));
+            lines.push((plain, painted));
+        }
+        let inner = lines
+            .iter()
+            .map(|(p, _)| p.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(self.rule_width().saturating_sub(4));
+        let mut out = format!(
+            "{}\n",
+            self.frame(&format!("{tl}{}{tr}", h.repeat(inner + 2)))
+        );
+        for (plain, painted) in lines {
+            let count = plain.chars().count();
+            let body = if count > inner {
+                let cut: String = plain
+                    .chars()
+                    .take(inner.saturating_sub(self.icons.ellipsis.chars().count()))
+                    .collect();
+                format!("{cut}{}", self.icons.ellipsis)
+            } else {
+                format!("{painted}{}", " ".repeat(inner - count))
+            };
+            out.push_str(&format!("{} {body} {}\n", self.frame(v), self.frame(v)));
+        }
+        out.push_str(&format!(
+            "{}\n",
+            self.frame(&format!("{bl}{}{br}", h.repeat(inner + 2)))
+        ));
+        out
+    }
+    /// Quebra `text` em linhas que cabem na janela, todas com o recuo `indent`.
+    pub fn wrap(&self, text: &str, indent: usize) -> String {
+        let pad = " ".repeat(indent);
+        let Some(width) = self.width else {
+            return format!("{pad}{text}\n");
+        };
+        let room = width.saturating_sub(indent + 1).max(30);
+        let mut out = String::new();
+        let mut line = String::new();
+        for word in text.split_whitespace() {
+            let mut word = word.to_string();
+            // Palavra maior que a linha (URL longa): corta em pedaços.
+            while word.chars().count() > room {
+                if !line.is_empty() {
+                    out.push_str(&format!("{pad}{line}\n"));
+                    line.clear();
+                }
+                let head: String = word.chars().take(room).collect();
+                out.push_str(&format!("{pad}{head}\n"));
+                word = word.chars().skip(room).collect();
+            }
+            let needed =
+                line.chars().count() + usize::from(!line.is_empty()) + word.chars().count();
+            if needed > room && !line.is_empty() {
+                out.push_str(&format!("{pad}{line}\n"));
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(&word);
+        }
+        if !line.is_empty() {
+            out.push_str(&format!("{pad}{line}\n"));
+        }
+        out
+    }
+    /// Contagem de uma severidade, apagada quando é zero.
+    pub fn severity_count(&self, n: usize, severity: &Severity) -> String {
+        let text = format!("{n} {}", severity_name(severity));
+        if n == 0 {
+            self.dim(&format!("{} {text}", self.icons.info))
+        } else {
+            format!(
+                "{} {}",
+                self.severity_icon(severity),
+                self.paint(Self::severity_color(severity), &text)
+            )
+        }
+    }
+}
+
+fn ui_count(n: usize) -> String {
+    plural(n, "achado", "achados")
+}
+
+pub fn severity_name(severity: &Severity) -> &'static str {
+    match severity {
+        Severity::High => "alta",
+        Severity::Medium => "média",
+        Severity::Low => "baixa",
+        Severity::Info | Severity::Unrated => "info",
+    }
+}
+
+fn severity_title(severity: &Severity) -> &'static str {
+    match severity {
+        Severity::High => "ALTA",
+        Severity::Medium => "MÉDIA",
+        Severity::Low => "BAIXA",
+        Severity::Info => "INFORMATIVO",
+        Severity::Unrated => "SEM CLASSIFICAÇÃO",
+    }
+}
+
+pub fn rank(severity: &Severity) -> u8 {
+    match severity {
+        Severity::High => 4,
+        Severity::Medium => 3,
+        Severity::Low => 2,
+        Severity::Info => 1,
+        Severity::Unrated => 0,
+    }
+}
+
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Segundos com vírgula decimal: `18,4 s`.
+pub fn seconds(elapsed: std::time::Duration) -> String {
+    format!("{:.1} s", elapsed.as_secs_f64()).replace('.', ",")
+}
+
+/// Indicador de progresso no stderr, no estilo do Claude Code: `✻ Auditando… ███░░ 57/200 req
+/// · 3 achados · 12s`. Um relógio redesenha a linha (`tick`) para o símbolo girar e o tempo
+/// andar mesmo sem resposta nova. Só desenha em terminal; fora dele (CI) fica em silêncio
+/// até o resumo. Nunca passa da largura da janela: uma linha quebrada faz o `\r` voltar só
+/// até a metade e o progresso vira uma pilha de linhas.
+pub struct Progress {
+    live: bool,
+    columns: usize,
+    width: usize,
+    frame: usize,
+    style: Style,
+    started: std::time::Instant,
+    snapshot: Option<Snapshot>,
+}
+
+struct Snapshot {
+    done: usize,
+    total: usize,
+    findings: usize,
+    last: String,
+}
+
+/// Verbos que se revezam a cada 4 segundos.
+const VERBS: [&str; 6] = [
+    "Auditando",
+    "Farejando",
+    "Inspecionando",
+    "Varrendo",
+    "Conferindo",
+    "Investigando",
+];
+
+impl Progress {
+    pub fn new(quiet: bool) -> Self {
+        let live = !quiet && Stream::Err.is_terminal();
+        Self {
+            live,
+            columns: term::width(Stream::Err).unwrap_or(80),
+            width: 0,
+            frame: 0,
+            style: Style::for_stream(Stream::Err),
+            started: std::time::Instant::now(),
+            snapshot: None,
+        }
+    }
+    /// Pedaços da linha: (texto, código de cor).
+    fn segments(&self) -> Vec<(String, &'static str)> {
+        let icons = self.style.icons;
+        let (done, total, findings, last) = match &self.snapshot {
+            Some(s) => (s.done, s.total, s.findings, s.last.as_str()),
+            None => (0, 1, 0, "Preparando…"),
+        };
+        let elapsed = self.started.elapsed().as_secs();
+        let verb = VERBS[(elapsed / 4) as usize % VERBS.len()];
+        let spinner = icons.spinner[self.frame % icons.spinner.len()];
+        const BAR: usize = 16;
+        let filled = done * BAR / total.max(1);
+        let b = icons.bullet;
+        vec![
+            (format!("{spinner} {verb}{} ", icons.ellipsis), "1;accent"),
+            (icons.bar_on.repeat(filled), "accent"),
+            (icons.bar_off.repeat(BAR - filled), "frame"),
+            (
+                format!(
+                    " {done}/{total} req {b} {} {b} {elapsed}s",
+                    plural(findings, "achado", "achados")
+                ),
+                "",
+            ),
+            (format!(" {b} {last}"), "2"),
+        ]
+    }
+    /// A linha sem cor, já cortada na largura (usada nos testes).
+    #[cfg(test)]
+    pub fn line(&self) -> String {
+        self.fit().0
+    }
+    /// (linha sem cor, linha colorida), cortadas para caber na janela.
+    fn fit(&self) -> (String, String) {
+        let room = self.columns.saturating_sub(1).max(20);
+        let ellipsis = self.style.icons.ellipsis;
+        let mut plain = String::new();
+        let mut painted = String::new();
+        for (text, code) in self.segments() {
+            let used = plain.chars().count();
+            let mut piece = text;
+            let mut cut = false;
+            if used + piece.chars().count() > room {
+                if used + ellipsis.chars().count() >= room {
+                    break;
+                }
+                let keep = room.saturating_sub(used + ellipsis.chars().count());
+                piece = piece.chars().take(keep).collect::<String>() + ellipsis;
+                cut = true;
+            }
+            plain.push_str(&piece);
+            painted.push_str(&if code.is_empty() {
+                piece
+            } else {
+                self.style.paint(code, &piece)
+            });
+            if cut {
+                break;
+            }
+        }
+        (plain, painted)
+    }
+    fn draw(&mut self) {
+        let (plain, painted) = self.fit();
+        let count = plain.chars().count();
+        let pad = self.width.saturating_sub(count);
+        self.width = count;
+        let mut err = std::io::stderr().lock();
+        let _ = write!(err, "\r{painted}{}", " ".repeat(pad));
+        let _ = err.flush();
+    }
+    pub fn update(&mut self, scan: &Scan) {
+        self.snapshot = Some(Snapshot {
+            done: scan.request_count as usize,
+            total: scan.config.max_requests.max(1) as usize,
+            findings: scan.findings.len(),
+            last: scan
+                .logs
+                .last()
+                .map(|l| l.message.clone())
+                .unwrap_or_default(),
+        });
+        if self.live {
+            self.frame += 1;
+            self.draw();
+        }
+    }
+    /// Chamado pelo relógio: gira o símbolo e atualiza o tempo.
+    pub fn tick(&mut self) {
+        if self.live && self.snapshot.is_some() {
+            self.frame += 1;
+            self.draw();
+        }
+    }
+    pub fn clear(&mut self) {
+        if self.live && self.width > 0 {
+            let mut err = std::io::stderr().lock();
+            let _ = write!(err, "\r{}\r", " ".repeat(self.width));
+            let _ = err.flush();
+            self.width = 0;
+        }
+    }
+}
+
+fn sorted(findings: &[Finding]) -> Vec<&Finding> {
+    let mut list: Vec<&Finding> = findings.iter().collect();
+    list.sort_by(|a, b| {
+        rank(&b.severity)
+            .cmp(&rank(&a.severity))
+            .then(a.title.cmp(&b.title))
+    });
+    list
+}
+
+/// O que o resumo precisa além da auditoria.
+pub struct SummaryContext<'a> {
+    pub scope: &'a str,
+    pub mode: &'a str,
+    pub elapsed: Option<std::time::Duration>,
+    pub reports: &'a [String],
+    /// Sugestões de próximo passo (só aparecem num terminal).
+    pub tips: &'a [String],
+    /// Mudanças desde a auditoria anterior do mesmo alvo (do histórico local).
+    pub since: Option<&'a Since>,
+}
+
+/// Resumo da comparação com a auditoria anterior do mesmo alvo.
+pub struct Since {
+    pub when: String,
+    pub new: usize,
+    pub resolved: usize,
+    pub score: Option<(u8, u8)>,
+}
+
+/// Cabeçalho mostrado antes da auditoria.
+pub fn header(style: &Style, version: &str, rows: &[(&str, String)]) -> String {
+    style.boxed(&format!("{} qypher {version}", style.icons.logo), rows)
+}
+
+fn status_line(style: &Style, scan: &Scan) -> String {
+    let icons = style.icons;
+    match scan.status {
+        ScanStatus::Completed => style.green(&format!("{} Auditoria concluída", icons.ok)),
+        ScanStatus::Cancelled => style.yellow(&format!("{} Auditoria cancelada", icons.warn)),
+        _ => style.red(&format!("{} Auditoria {}", icons.fail, scan.status.label())),
+    }
+}
+
+/// Texto vindo do site ou de um relatório aberto: sem caracteres de controle, para que um
+/// alvo (ou um JSON adulterado) não mande sequências ANSI para o terminal de quem audita.
+pub fn printable(text: &str, limit: usize) -> String {
+    text.chars()
+        .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .take(limit)
+        .collect()
+}
+
+/// Um achado: título, local, evidência, recomendação e classificação.
+pub fn finding(style: &Style, f: &Finding, icon: Option<String>) -> String {
+    let mut out = format!(
+        "{} {}\n",
+        icon.unwrap_or_else(|| style.severity_icon(&f.severity)),
+        style.bold(&printable(&f.title, 300))
+    );
+    out.push_str(&style.dim(&style.wrap(&printable(&f.location, 600), 2)));
+    if !f.evidence.is_empty() {
+        out.push_str(&style.wrap(&printable(&f.evidence, 300), 2));
+    }
+    out.push_str(&style.cyan(&style.wrap(
+        &format!(
+            "{} {}",
+            style.icons.arrow,
+            printable(&f.recommendation, 300)
+        ),
+        2,
+    )));
+    let tags: Vec<&str> = [f.cwe.as_str(), f.owasp.as_str()]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect();
+    if !tags.is_empty() {
+        out.push_str(&style.dim(&style.wrap(&tags.join(&format!(" {} ", style.icons.bullet)), 2)));
+    }
+    out
+}
+
+pub fn summary_with(style: &Style, scan: &Scan, ctx: &SummaryContext) -> String {
+    let icons = style.icons;
+    let mut out = String::new();
+    let mut facts = vec![plural(
+        scan.request_count as usize,
+        "requisição",
+        "requisições",
+    )];
+    if let Some(elapsed) = ctx.elapsed {
+        facts.push(seconds(elapsed));
+    }
+    out.push_str(&format!(
+        "{} {}\n",
+        status_line(style, scan),
+        style.dim(&format!(
+            "{} {}",
+            icons.bullet,
+            facts.join(&format!(" {} ", icons.bullet))
+        ))
+    ));
+    out.push_str(&format!(
+        "  {} {}  {}\n",
+        style.dim("alvo"),
+        ctx.scope,
+        style.dim(&format!("{} varredura {}", icons.bullet, ctx.mode))
+    ));
+    match &scan.risk {
+        Some(r) => out.push_str(&format!(
+            "  {} {} {} {}\n",
+            style.dim("índice"),
+            style.grade(&r.grade),
+            style.bold(&format!("{:>3}/100", r.score)),
+            style.gauge(r.score)
+        )),
+        None => out.push_str(&format!("  {} inconclusivo\n", style.dim("índice"))),
+    }
+    if let Some(error) = &scan.error {
+        out.push_str(&style.yellow(&style.wrap(&format!("{} Limitação: {error}", icons.warn), 2)));
+    }
+    if let Some(blocked) = &scan.blocked_redirect {
+        out.push_str(&style.yellow(&style.wrap(
+            &format!(
+                "{} Redirecionamento não seguido: {}",
+                icons.warn, blocked.reason
+            ),
+            2,
+        )));
+    }
+    // Auditoria que falhou ou foi cancelada não "passou": só a concluída ganha o aviso verde.
+    if scan.findings.is_empty() && scan.status == ScanStatus::Completed {
+        out.push('\n');
+        out.push_str(&style.green(&style.wrap(
+            &format!(
+                "{} Nenhum achado nesta cobertura. Isso não comprova ausência de vulnerabilidades.",
+                icons.ok
+            ),
+            0,
+        )));
+    }
+    let list = sorted(&scan.findings);
+    let mut current: Option<u8> = None;
+    for f in &list {
+        let level = rank(&f.severity);
+        if current != Some(level) {
+            current = Some(level);
+            let n = list.iter().filter(|x| rank(&x.severity) == level).count();
+            out.push('\n');
+            let count = ui_count(n);
+            let visible = severity_title(&f.severity).chars().count() + 3 + count.chars().count();
+            out.push_str(&style.section(
+                &format!("{} {}", style.badge(&f.severity), style.dim(&count)),
+                visible,
+            ));
+        } else {
+            out.push('\n');
+        }
+        out.push_str(&finding(style, f, None));
+    }
+    let count = |s: Severity| scan.findings.iter().filter(|f| f.severity == s).count();
+    out.push_str(&format!(
+        "\nResumo: {}  {}  {}  {}\n",
+        style.severity_count(count(Severity::High), &Severity::High),
+        style.severity_count(count(Severity::Medium), &Severity::Medium),
+        style.severity_count(count(Severity::Low), &Severity::Low),
+        style.severity_count(count(Severity::Info), &Severity::Info),
+    ));
+    if let Some(since) = ctx.since {
+        let b = icons.bullet;
+        let new = plural(since.new, "novo", "novos");
+        let resolved = plural(since.resolved, "resolvido", "resolvidos");
+        let mut line = format!(
+            "{} {} {} {b} {}",
+            style.accent(icons.arrow),
+            style.dim(&format!("Desde {}:", since.when)),
+            if since.new > 0 {
+                style.red(&style.bold(&new))
+            } else {
+                style.dim(&new)
+            },
+            if since.resolved > 0 {
+                style.green(&style.bold(&resolved))
+            } else {
+                style.dim(&resolved)
+            },
+        );
+        if let Some((before, after)) = since.score {
+            let change = format!("índice {before} {} {after}", icons.arrow);
+            line.push_str(&format!(
+                " {b} {}",
+                match after.cmp(&before) {
+                    std::cmp::Ordering::Greater => style.green(&change),
+                    std::cmp::Ordering::Less => style.red(&change),
+                    std::cmp::Ordering::Equal => style.dim(&change),
+                }
+            ));
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if !ctx.reports.is_empty() {
+        out.push_str(&format!("{}\n", style.bold("Relatórios")));
+        for report in ctx.reports {
+            out.push_str(&format!("  {} {report}\n", style.cyan(icons.item)));
+        }
+    }
+    if style.is_terminal() {
+        for tip in ctx.tips.iter().take(2) {
+            out.push_str(&style.wrap(&format!("{} {tip}", icons.tip), 0));
+        }
+    }
+    out
+}
+
+/// Pergunta de autorização em terminal interativo. Qualquer resposta que não seja um "sim"
+/// explícito recusa.
+pub fn confirm(question: &str) -> bool {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !Stream::Err.is_terminal() {
+        return false;
+    }
+    let style = Style::for_stream(Stream::Err);
+    eprint!(
+        "{} {question} {} ",
+        style.yellow(style.icons.warn),
+        style.dim("[s/N]")
+    );
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(
+        answer.trim().to_lowercase().as_str(),
+        "s" | "sim" | "y" | "yes"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_text_cannot_send_escape_sequences_to_the_terminal() {
+        let hostile = "Título\x1b]0;pwned\x07\x1b[2J fim\r\nlinha\u{9b}31m";
+        let shown = printable(hostile, 300);
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
+        assert!(shown.starts_with("Título]0;pwned[2J fim"), "{shown:?}");
+        assert_eq!(printable("abcdef", 3), "abc");
+    }
+
+    #[test]
+    fn wrapping_keeps_the_indent_and_the_width() {
+        let style = Style::plain(Some(40));
+        let text = "Remova ou generalize esses cabeçalhos no servidor https://exemplo.com/um/caminho/muito/longo/que/nao/cabe";
+        let wrapped = style.wrap(text, 7);
+        for line in wrapped.lines() {
+            assert!(line.starts_with("       "), "{line:?}");
+            assert!(line.chars().count() <= 39, "{line:?}");
+        }
+        let joined: String = wrapped.split_whitespace().collect();
+        assert_eq!(joined, text.split_whitespace().collect::<String>());
+        // Fora do terminal não quebra.
+        assert_eq!(Style::plain(None).wrap("a b", 2), "  a b\n");
+    }
+
+    #[test]
+    fn boxes_are_rectangular_even_when_text_is_cut() {
+        let style = Style::plain(Some(40));
+        let text = style.boxed(
+            "* qypher 0.1.7",
+            &[
+                (
+                    "alvo",
+                    "https://um-site-com-nome-bem-comprido.com.br (site inteiro)".into(),
+                ),
+                ("modo", "rápida".into()),
+            ],
+        );
+        let widths: Vec<usize> = text.lines().map(|l| l.chars().count()).collect();
+        assert!(widths.iter().all(|w| *w == widths[0]), "{text}");
+        assert!(widths[0] <= 39, "{text}");
+        assert!(text.contains("..."));
+    }
+
+    #[test]
+    fn every_icon_set_has_the_same_shape() {
+        for icons in [&RICH, &BASIC, &ASCII] {
+            assert!(!icons.spinner.is_empty());
+            assert!(icons.frame.iter().all(|f| f.chars().count() == 1));
+            assert_eq!(icons.bar_on.chars().count(), 1);
+        }
+        assert!(ASCII
+            .frame
+            .iter()
+            .chain([&ASCII.bar_on])
+            .all(|s| s.is_ascii()));
+    }
+
+    #[test]
+    fn progress_never_exceeds_the_window() {
+        let mut scan = Scan::new(scanner_core::ScanConfig {
+            project_id: "p".into(),
+            url: "https://a.com/".into(),
+            authorized: true,
+            allow_private: false,
+            path_prefix: "/".into(),
+            max_requests: 200,
+            max_redirects: 0,
+            timeout_seconds: 5,
+            discovery: true,
+            active_checks: false,
+            external_hosts: vec![],
+        });
+        scan.request_count = 57;
+        scan.log(
+            "x",
+            "Uma mensagem de log bem comprida que passaria do fim de uma janela estreita do PowerShell",
+            scanner_core::LogLevel::Info,
+        );
+        let mut progress = Progress {
+            live: false,
+            columns: 60,
+            width: 0,
+            frame: 0,
+            style: Style::plain(Some(60)),
+            started: std::time::Instant::now(),
+            snapshot: None,
+        };
+        progress.update(&scan);
+        let line = progress.line();
+        assert!(line.chars().count() <= 59, "{line}");
+        let bar = format!(
+            "Auditando... {}{} 57/200 req",
+            "#".repeat(4),
+            "-".repeat(12)
+        );
+        assert!(line.contains(&bar), "{line}");
+    }
+}

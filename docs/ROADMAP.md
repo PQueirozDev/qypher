@@ -2,7 +2,7 @@
 
 ## Evolução atual para vibe coders
 
-Implementados: consentimentos Quick/Deep separados, terminal integrado, Leak Hunter contextual, auditoria estática Supabase/Firebase, novos lockfiles, Lab com contas e recursos fictícios, AI Fix Studio local, revisão reversível, comparação de código e CLI pré-deploy. A [matriz de cobertura e pendências](EVOLUTION.md) descreve cada fase e substitui o estado histórico abaixo quando houver diferença. GitHub remoto, histórico Git, emuladores/provedores, SAST semântico e distribuição validada continuam etapas próprias.
+Implementados: consentimentos Quick/Deep separados, terminal integrado, Leak Hunter contextual, auditoria estática Supabase/Firebase, novos lockfiles, Lab com contas e recursos fictícios, AI Fix Studio local, revisão reversível, comparação de código e CLI pré-deploy. Depois: CLI `qypher` completo (auditoria web e de código pelo terminal), SARIF para achados HTTP/TLS, orçamento de 250 requisições, catálogo único de segredos, chunks e source maps declarados, linha de base de soft-404, introspecção GraphQL e teste de leitura em Supabase/Firebase com consentimento por host. A [matriz de cobertura e pendências](EVOLUTION.md) descreve cada fase e substitui o estado histórico abaixo quando houver diferença. GitHub remoto, histórico Git, emuladores/provedores, SAST semântico e distribuição validada continuam etapas próprias.
 
 ## Revisão atual do workbench
 
@@ -28,7 +28,7 @@ Conexão local autenticada com versão suportada detectada. Importação de aler
 
 ## Futuro
 
-Keyring nativo para credenciais, testes autenticados, SARIF para achados HTTP/TLS, inventário de dependências fornecido pelo usuário, SBOM, revisão de ASVS, testes de autorização sob controle granular, assinatura/notarização e atualização assinada. Detectores ativos só após revisão de segurança e controles próprios; nenhuma exploração destrutiva está planejada.
+Keyring nativo para credenciais, testes autenticados, inventário de dependências fornecido pelo usuário, SBOM, revisão de ASVS, testes de autorização sob controle granular, assinatura/notarização e atualização assinada. Detectores ativos só após revisão de segurança e controles próprios; nenhuma exploração destrutiva está planejada.
 
 ## Decisões do mantenedor antes de publicação
 

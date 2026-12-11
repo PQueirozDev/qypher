@@ -96,7 +96,7 @@ Verificações desta revisão: TypeScript/Vite passaram; ESLint passou; 13 teste
 
 **Os bloqueios nativos permanecem:** Cargo offline falha por `chrono` ausente; `link.exe`, Windows SDK/Build Tools e CLI Tauri não estão disponíveis. Não foi possível compilar ou executar os módulos Rust, consultar OSV pelo motor, executar ClamAV ou gerar instalador. Os novos módulos são código implementado, não funcionalidades declaradas como validadas. Não houve scan de terceiros nem instalação silenciosa de ferramenta. A validação nativa e a revisão de dependências continuam obrigatórias antes de release.
 
-Repositórios do GitHub são analisados por uma cópia local escolhida no diálogo. Clone/download remoto automático, histórico Git, SAST semântico, validação ativa de XSS/SQLi, autenticação/autorização de aplicações, ZAP e acessibilidade dos alvos permanecem fora desta revisão. Nenhuma ferramenta garante detectar todas as vulnerabilidades ou todo malware. Escopo e cobertura estão documentados em [WORKBENCH.md](WORKBENCH.md).
+Repositórios do GitHub são analisados por uma cópia local escolhida no diálogo. Clone/download remoto automático, histórico Git, SAST semântico, validação ativa de XSS/SQLi, autenticação/autorização de aplicações, ZAP e acessibilidade dos alvos permanecem fora desta revisão. Nenhuma ferramenta garante detectar todas as vulnerabilidades ou todo malware. Escopo e cobertura estão documentados em WORKBENCH.md (removido com o app desktop).
 
 O registro abaixo descreve a primeira revisão e permanece como histórico da validação inicial.
 

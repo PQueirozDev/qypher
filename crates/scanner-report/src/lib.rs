@@ -1,4 +1,5 @@
 mod pdf;
+mod sarif;
 use scanner_core::*;
 use serde::Serialize;
 
@@ -66,12 +67,12 @@ pub fn build(project: &Project, scan: &Scan, redact: bool) -> Report {
         "Auditoria automatizada dentro da origem autorizada, com poucos pedidos simultâneos e orçamento limitado. Corpos de resposta são analisados em memória e nunca armazenados.".to_string(),
     ];
     limitations.push(if scan.config.discovery {
-        "Exposição: lista fixa de arquivos e painéis conhecidos, validada por assinatura de conteúdo. Não há crawling nem força bruta de caminhos.".into()
+        "Exposição: lista fixa de arquivos e painéis conhecidos, validada por assinatura de conteúdo e comparada com a resposta a um caminho inexistente (soft-404). Bundles JavaScript: os da página e os chunks citados neles (até 15). Não há crawling de páginas nem força bruta de caminhos.".into()
     } else {
         "A busca por arquivos expostos e a análise do HTML não foram executadas nesta auditoria.".into()
     });
     limitations.push(if scan.config.active_checks {
-        "Testes ativos limitados a reflexão de origem CORS, métodos HTTP anunciados e TRACE dentro do escopo autorizado. Nenhum payload de exploração foi enviado.".into()
+        "Testes ativos limitados a reflexão de origem CORS, métodos HTTP anunciados, TRACE e introspecção GraphQL (consulta mínima do esquema) dentro do escopo autorizado. Nenhum payload de exploração foi enviado.".into()
     } else {
         "Nenhum teste ativo foi executado nesta auditoria.".into()
     });
@@ -183,6 +184,10 @@ pub fn html(report: &Report) -> Vec<u8> {
 pub fn pdf(report: &Report) -> Result<Vec<u8>, String> {
     pdf::render(report)
 }
+/// SARIF 2.1.0 (CI e GitHub code scanning). Use com `build(.., redact = true)` para compartilhar.
+pub fn sarif(report: &Report) -> Result<Vec<u8>, String> {
+    sarif::render(report)
+}
 
 #[cfg(test)]
 mod tests {
@@ -205,6 +210,7 @@ mod tests {
             timeout_seconds: 2,
             discovery: false,
             active_checks: false,
+            external_hosts: vec![],
         });
         build(&p, &s, true)
     }
@@ -264,6 +270,38 @@ mod tests {
             pdf::ansi("…“x”—≥ é"),
             vec![0x85, 0x93, b'x', 0x94, 0x97, b'>', b'=', b' ', 0xE9]
         );
+    }
+    #[test]
+    fn sarif_lists_rules_and_results_without_samples_or_urls_when_redacted() {
+        let (p, mut s) = fixture();
+        let mut finding = Finding::at(
+            "exposure.env",
+            "https://sensitive.example/app/.env",
+            "Arquivo .env exposto",
+            Severity::High,
+            "2 chaves",
+            "Vaza segredos",
+            "Bloqueie o arquivo",
+            "https://owasp.org/x",
+        );
+        finding.sample = Some("DB_PASSWORD=su••••".into());
+        s.findings = vec![finding.clone(), finding];
+        s.status = ScanStatus::Completed;
+        let plain: serde_json::Value =
+            serde_json::from_slice(&sarif(&build(&p, &s, false)).unwrap()).unwrap();
+        let run = &plain["runs"][0];
+        assert_eq!(plain["version"], "2.1.0");
+        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 1);
+        assert_eq!(run["results"].as_array().unwrap().len(), 2);
+        assert_eq!(run["results"][0]["level"], "error");
+        assert_eq!(
+            run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "https://sensitive.example/app/.env"
+        );
+        let redacted = String::from_utf8(sarif(&build(&p, &s, true)).unwrap()).unwrap();
+        assert!(!redacted.contains("sensitive.example"), "{redacted}");
+        assert!(!redacted.contains("su••••"));
+        assert!(redacted.contains("logicalLocations"));
     }
     #[test]
     fn pdf_is_parseable_and_has_pages() {

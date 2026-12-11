@@ -6,159 +6,164 @@
 
 **De VibeCoders para VibeCoders.**
 
-**Análise de segurança local para sites e código.** Aplicativo desktop de código aberto que encontra arquivos expostos, falhas de configuração e credenciais vazadas em alvos autorizados — e explica, em linguagem clara, como corrigir. Rust + Tauri 2 + React/TypeScript + SQLite. Sem conta, sem telemetria, sem APIs pagas e sem servidor obrigatório.
+**Auditoria de segurança do seu site pelo terminal.** O Qypher encontra arquivos expostos, chaves vazadas no front-end, banco aberto, falhas de configuração e riscos para quem visita o site, e explica em português como corrigir. Roda no seu computador: sem conta, sem telemetria, sem servidor e sem nenhuma IA conectada.
 
 - **Site:** https://qypher.pqueirozdev.com.br
-- **Repositório:** https://github.com/PQueirozDev/qypher
+- **Versões:** https://github.com/PQueirozDev/qypher/releases
 
-> **Estado: versões 0.1.x publicadas nas [Releases](https://github.com/PQueirozDev/qypher/releases), com atualização automática assinada.** Os instaladores ainda não têm assinatura de código, então o Windows e o macOS podem avisar na primeira execução. Nenhum resultado é simulado no produto. As simulações identificadas nesta página pertencem exclusivamente à apresentação do website.
+![Sessão real do qypher no PowerShell auditando a fixture local](docs/images/terminal.png)
 
-![Website do Qypher com a identidade atual, radar HUD e arte ASCII](site/public/assets/website-desktop.png)
+_Captura real: `qypher` contra a fixture local incluída no repositório (`examples/fixture-server.mjs`)._
 
-_Prévia do website. O radar, seus achados e o terminal demonstrativo usam dados fictícios; não executam análises de segurança._
+## Instalar
 
-## Identidade e experiência visual
+**Windows (PowerShell):**
 
-A identidade segue a estética de um tiling window manager: fundo preto, janelas com borda fina e barra de título, tudo em fonte monoespaçada e destaques em creme, com a barra de status no estilo do vim. A logo é pixel art: o escudo em forma de Q com o prompt `>_` (o `_` pisca como cursor) e o nome em uma fonte de pixels 5×9. A mesma marca aparece no app, no site, no ícone e no instalador.
+```powershell
+irm https://qypher.pqueirozdev.com.br/install.ps1 | iex
+```
 
-<p align="center">
-  <img src="site/public/assets/qypher-mark.svg" width="160" height="190" alt="Emblema do Qypher em pixel art: escudo em forma de Q com o prompt de terminal" />
-</p>
+**Linux e macOS:**
 
-O website apresenta um radar com painéis sincronizados com a varredura, seleção por mouse, toque e teclado, uma logo ASCII com montagem e dissolução e chuva de código ambiental. As animações respeitam movimento reduzido, pausa manual e a visibilidade da página.
+```sh
+curl -fsSL https://qypher.pqueirozdev.com.br/install.sh | sh
+```
 
-![Terminal guiado do website, com saídas fictícias e comandos predefinidos](site/public/assets/terminal-demo.png)
+O instalador baixa o executável da última release do GitHub, confere o SHA-256 publicado junto e instala só para o seu usuário, sem administrador. No Windows ele vai para `%LOCALAPPDATA%\Programs\Qypher\bin`, entra no PATH do usuário e ativa o Tab no perfil do PowerShell (`$env:QYPHER_NO_PATH = 1` e `$env:QYPHER_NO_COMPLETION = 1` pulam cada parte). No Linux e no macOS ele vai para `~/.local/bin` e não altera arquivos do shell. Leia os scripts antes, se quiser: [install.ps1](site/public/install.ps1) e [install.sh](site/public/install.sh).
 
-O terminal do website aceita somente `help`, `demo`, `clear` e `about`. É uma demonstração frontend: não há shell, endpoint de análise ou integração com o motor desktop. Uma aba separada mostra a captura real do renderer em desenvolvimento.
+Para desinstalar no Windows:
+
+```powershell
+& ([scriptblock]::Create((irm https://qypher.pqueirozdev.com.br/install.ps1))) -Uninstall
+```
+
+No Linux e no macOS, basta `rm ~/.local/bin/qypher`.
+
+Também dá para baixar à mão na página de [releases](https://github.com/PQueirozDev/qypher/releases): `qypher-windows-x64.exe`, `qypher-linux-x64` e `qypher-macos-universal`, cada um com um `.sha256` ao lado. No macOS, um arquivo baixado pelo navegador precisa de `xattr -d com.apple.quarantine qypher-macos-universal`.
+
+## Usar
+
+Abra o terminal em qualquer pasta e digite:
+
+```powershell
+qypher
+```
+
+Cole o endereço do site e confirme que você tem autorização para auditá-lo. Os comandos começam com `/`, e a lista aparece enquanto você digita (↑↓ escolhe, Tab completa):
+
+| Comando | O que faz |
+|---|---|
+| `meusite.com.br` | auditoria rápida: página e cabeçalhos (5 requisições) |
+| `/profunda meusite.com.br` | arquivos expostos, segredos em bundles JS e source maps (até 200 requisições) |
+| `/achados`, `/detalhe 3` | lista os achados e explica um deles: evidência, impacto e correção |
+| `/prompt claude` | copia um prompt de correção para colar no seu assistente de código (ou `codex`) |
+| `/relatorio html` | salva o relatório (também `pdf`, `json`, `sarif`); `/abrir` abre o último |
+| `/historico` | auditorias anteriores; a próxima do mesmo site mostra o que é novo e o que foi resolvido |
+| `/ajuda` | todos os comandos e atalhos |
+
+Ctrl+C cancela a auditoria em andamento e, duas vezes no prompt, sai.
+
+O `/prompt` só copia texto: o Qypher não envia nada a nenhuma IA. Você cola onde quiser.
+
+### Sem a sessão interativa
+
+```powershell
+qypher scan https://meu-site.com --authorized                          # rápida
+qypher scan https://meu-site.com --authorized --deep --html relatorio.html
+qypher scan https://meu-site.com --authorized --deep --allow-host abcdefghijklmnopqrst.supabase.co
+qypher scan http://127.0.0.1:8877/ --authorized --private --deep --active --json -
+qypher source . --authorized --sarif codigo.sarif                       # código antes do deploy
+qypher history                                                          # auditorias salvas
+qypher prompt --for claude --copy                                       # prompt da última auditoria
+qypher view relatorio.json --html relatorio.html                        # reabre e converte
+qypher diff antes.json depois.json                                      # novos, resolvidos e presentes
+qypher doctor                                                           # PATH, cores, ícones e Tab
+qypher help
+```
+
+Os comandos também aceitam nomes em português: `auditar`, `codigo`, `ver`, `comparar`, `historico`, `diagnostico`, `ajuda`, e as opções também (`--autorizado`, `--profundo`, `--ativo`, `--permitir-host`).
+
+- Sem `--authorized`, o terminal pergunta; fora de um terminal (CI), recusa.
+- `--deep` usa até 200 requisições (teto de 250 com `--max-requests`). Com respostas 429, o Qypher respeita o `Retry-After` e reduz o ritmo.
+- `--allow-host` autoriza testar só aquele projeto Supabase/Firebase, só com leitura, e só se ele aparecer no site.
+- Relatórios nunca sobrescrevem arquivos e saem com URLs ocultadas (`--no-redact` mantém).
+- Códigos de saída do `scan`: `0` ok, `2` achado no nível de `--fail-on` (padrão `high`) ou acima, `1` erro, `130` cancelado com Ctrl+C (o relatório parcial é gravado).
 
 ## O que o Qypher encontra
 
-A análise é feita sobre a resposta real do alvo, dentro do escopo autorizado — sem força bruta, sem exploração destrutiva e sem simular resultados.
+A análise é feita sobre a resposta real do site, dentro do escopo autorizado: sem força bruta, sem exploração destrutiva e sem resultados simulados.
 
-- **Exposição:** `.git`, `.env`, backups, dumps de banco, credenciais (AWS, npm, SSH), `.htpasswd`, painéis de debug e logs acessíveis. Exibe uma **prévia mascarada** do conteúdo vazado (chaves visíveis, valores parciais) para você avisar o responsável, sem guardar o segredo inteiro.
-- **HTTP/TLS:** HTTPS, certificado inválido (expirado, autoassinado ou de outro nome), validade e força do certificado, versões de TLS obsoletas, HSTS e software de servidor sem suporte.
-- **Cabeçalhos:** força da CSP e do HSTS, clickjacking, cookies sem atributos seguros, CORS permissivo e divulgação de versões.
-- **Conteúdo da página:** bibliotecas JavaScript vulneráveis, scripts de terceiros sem verificação de integridade (SRI), conteúdo misto, formulários sem proteção CSRF, IPs internos e source maps públicos.
-- **Testes ativos não destrutivos:** reflexão de origem no CORS, métodos HTTP de escrita, TRACE e páginas de erro com rastro de pilha.
-- **Descoberta:** `robots.txt`, `sitemap.xml` (mapa de rotas públicas) e `/.well-known/security.txt`.
-- **Código local:** triagem de padrões perigosos, possíveis segredos no repositório e inventário de dependências com consulta OSV opcional — sem executar o código do alvo.
+- **Exposição:** `.git`, `.env` e variantes (`.env.local`, `.env.production`…), backups (`www.zip`, `<site>.zip`, `backup.sql.gz`), bancos SQLite, `appsettings.json`, `application.yml`, `terraform.tfstate`, chave de service account, kubeconfig, credenciais (AWS, npm, SSH), `.htpasswd`, painéis de debug (Actuator, Ignition, Horizon, métricas) e logs acessíveis. Páginas que respondem 200 para qualquer caminho (SPA) não viram falso positivo. O conteúdo vazado aparece **mascarado**, para você avisar o responsável sem que o segredo inteiro fique guardado.
+- **Segredos no front-end:** chaves de mais de 30 provedores (Stripe, Supabase `service_role`, OpenAI, Anthropic, GitHub, Slack, SendGrid, Google, AWS…) no HTML, em até 15 bundles JavaScript (incluindo os carregados sob demanda) e nos source maps.
+- **Supabase e Firebase:** detecta o projeto usado pelo site e, **só com sua autorização para aquele host**, testa como visitante anônimo e só com leitura se há tabelas legíveis sem login, buckets listáveis, cadastro sem confirmação, Realtime Database aberto ou Storage listável. Guarda só nomes de tabela e contagens, nunca os dados.
+- **HTTP/TLS:** HTTPS, certificado inválido (expirado, autoassinado ou de outro nome), validade, versões de TLS obsoletas, HSTS e software de servidor sem suporte.
+- **Cabeçalhos:** CSP, HSTS, clickjacking, cookies sem atributos seguros, CORS permissivo (quando a resposta cria sessão) e divulgação de versões.
+- **Riscos para quem visita o site:** bibliotecas JavaScript vulneráveis, scripts de CDNs comprometidos (polyfill.io e afins), scripts de domínios que não existem mais (qualquer um poderia registrá-los), mineradores de criptomoeda, formulário de senha que envia para outro domínio, conteúdo misto e rastreadores carregados antes do consentimento (LGPD).
+- **Riscos para o dono do site:** SPF e DMARC ausentes ou frouxos, que deixam golpistas mandarem e-mail em nome do domínio (boleto falso, troca de PIX), consultados só no DNS; redirecionamento aberto nos testes ativos.
+- **Vazamento de informação:** erros detalhados (SQL, rastro de pilha), `X-Debug-Token`, hosts internos em cabeçalhos e comentários HTML com senhas ou endereços internos.
+- **Testes ativos não destrutivos** (`--active`): reflexão de origem no CORS, métodos HTTP de escrita, TRACE e introspecção GraphQL.
+- **Código local** (`qypher source`): padrões perigosos, segredos no repositório e no que o build entrega ao navegador (`dist/`, `build/`, `out/`, `.next/static/`) e inventário de dependências com consulta OSV opcional, sem executar o código.
 
-Cada achado traz **evidência, impacto e correção**, classificado por CWE e OWASP Top 10, e um **prompt pronto** para colar no seu assistente de IA. Exportação em PDF, HTML e JSON, com redação por padrão.
+Para evitar alarme falso, o Qypher não cobra SRI de serviços em que ele é impossível (Google Fonts, Stripe, Tag Manager…), não aponta `Server: Vercel` sem versão e ignora exemplos de documentação e placeholders de chave. Cada achado traz **evidência, impacto e correção**, com CWE e OWASP Top 10.
 
-## Interface
-
-![Captura real da interface de desenvolvimento do Qypher](site/public/interface.png)
-
-_Renderer de prévia em desenvolvimento, sem motor nativo conectado. Esta captura não comprova execução de scanners, relatórios ou instalação nativa._
-
-Interface de terminal, com duas intensidades de varredura:
-
-- **Quick Scan** — configurações públicas (ícone de cadeado).
-- **Varredura profunda** — descoberta de arquivos expostos e testes ativos (ícone de órbita).
-
-Cole o link, confirme a autorização e analise. O resultado traz a nota de postura (A–F), os achados filtráveis por gravidade e o conteúdo exposto mascarado.
-
-<details>
-<summary>Ver o website no mobile</summary>
-
-![Website do Qypher em uma viewport de smartphone](site/public/assets/website-mobile.png)
-
-_Painéis reposicionados abaixo do radar, menu acessível e efeitos de mouse desativados em dispositivos touch._
-
-</details>
-
-## Executar o website
-
-Com as dependências existentes instaladas, execute na raiz do repositório:
+## No PowerShell
 
 ```powershell
-npm.cmd --prefix site run dev
+$r = qypher scan https://meu-site.com --authorized --deep --json - | ConvertFrom-Json
+$r.scan.findings | Where-Object severity -eq 'high' | Select-Object title, location
 ```
 
-Abra **http://127.0.0.1:4173/**. O website está em `site/` e permanece separado do aplicativo desktop. O comando `npm run site:dev` serve a outra vitrine, em `apps/showcase/`.
+O JSON no stdout sai em ASCII (acentos como `ç`), então `ConvertFrom-Json` funciona em qualquer página de código. As cores aparecem no console do Windows 10+ e no Windows Terminal: `$env:NO_COLOR = 1` desliga, `$env:QYPHER_COLORS = '16'` usa só as 16 cores do terminal e `$env:QYPHER_ICONS = 'ascii'`, `'basic'` ou `'rich'` escolhe os ícones. Para ativar o Tab à mão: `qypher completion powershell | Out-String | Invoke-Expression`.
 
-```powershell
-npm.cmd --prefix site run typecheck
-npm.cmd --prefix site test
-node site/tests/browser.mjs
-npm.cmd --prefix site run build
-```
+## Em CI
 
-O teste de navegador requer a prévia local em execução, as dependências de desenvolvimento da raiz e Chrome instalado; `PLAYWRIGHT_CHANNEL` permite usar outro canal já disponível. `npm.cmd --prefix site run build` também executa a checagem de tipos e o build, gerando `site/dist/`. Na hospedagem, publique esse diretório compilado: os módulos TypeScript não são servidos diretamente ao navegador. A validação do website não substitui a validação nativa do produto.
-
-### Verificações da experiência visual
-
-- TypeScript estrito e build de produção do website.
-- Testes de lógica para varredura, geometria, arte ASCII e comandos permitidos.
-- Testes no Chromium para sincronização radar/terminal, seleção fixada, comandos, abas e textura CRT.
-- Navegação por teclado e toque, pausa, movimento reduzido e conteúdo essencial sem JavaScript.
-- Viewports de 320, 360, 390, 768, 1024, 1440 e 1920 px, sem overflow horizontal.
-- Regras WCAG A/AA selecionadas do axe, links, downloads e assets do build.
-
-As capturas do website estão em `site/public/assets/`; os resultados locais de QA são gerados em `tmp/visual2/`. O website não importa o runtime desktop e mantém o motor de segurança isolado.
-
-## Começar no Windows
-
-Pré-requisitos: Node.js 24 LTS, Rust stable (MSVC), [Build Tools do Visual C++ e Windows SDK](https://v2.tauri.app/start/prerequisites/#windows) e WebView2 Runtime.
-
-```powershell
-npm.cmd install
-npm.cmd run doctor
-npm.cmd run desktop:dev      # aplicativo desktop (motor Rust + interface)
-```
-
-Outros comandos úteis:
-
-```powershell
-npm.cmd run dev              # só a interface no navegador (sem motor nativo)
-npm.cmd run build            # typecheck + build do frontend
-npm.cmd test                 # testes de frontend (Vitest)
-npm.cmd run check:rust       # testes e clippy de todo o workspace Rust (inclui o app desktop)
-npm.cmd run check:version    # versões iguais em package.json, Cargo.toml e tauri.conf.json
-npm.cmd run desktop:build    # instalador por usuário (NSIS) em target/release/bundle/nsis/
-```
-
-No Linux/macOS, use `npm` no lugar de `npm.cmd`.
-
-### Primeira análise segura
-
-Suba a fixture local incluída e aponte o Qypher para ela:
-
-```powershell
-node examples/fixture-server.mjs   # escuta apenas em loopback, com configurações propositalmente incompletas
-```
-
-Analise `http://127.0.0.1:8877/` marcando a permissão de rede privada/localhost. Use o Qypher somente em aplicações suas ou para as quais tenha autorização explícita.
+`qypher scan` com `--fail-on` e `--sarif` bloqueia um deploy com achado grave e manda o resultado para o GitHub code scanning. O workflow [predeploy.yml](.github/workflows/predeploy.yml) mostra o gate de código (`qypher-check`). Fora de um terminal, o histórico nunca é gravado.
 
 ## Segurança e privacidade
 
-- **Local-first:** tudo roda no seu computador. Sem conta, sem telemetria, sem servidor obrigatório.
-- **Somente com autorização:** cada execução exige a confirmação de que você pode testar o alvo; o escopo fica preso à origem e ao prefixo informados.
-- **Fronteira de rede:** DNS validado a cada salto, bloqueio de metadados de nuvem e faixas reservadas, sem seguir variáveis de proxy do ambiente. Redirecionamentos para outra origem exigem nova autorização (exceto o canônico `http→https`/`www`).
-- **Sem exploração destrutiva:** apenas leitura e testes não destrutivos; nada de força bruta ou payloads de ataque.
-- **Segredos protegidos:** o conteúdo exposto é exibido mascarado e redigido nas exportações; o valor inteiro nunca é guardado. O banco local não é criptografado — proteja sua conta e seu disco.
+- **Local:** tudo roda no seu computador. Sem conta, sem telemetria e sem IA. As únicas conexões são com o site que você mandou auditar, com o DNS do sistema (SPF, DMARC e domínios de scripts) e, só com `--allow-host`, com o Supabase/Firebase do próprio site.
+- **Somente com autorização:** cada auditoria exige a confirmação de que você pode testar o alvo, e o escopo fica preso à origem e ao prefixo informados.
+- **Fronteira de rede:** DNS validado a cada salto, bloqueio de metadados de nuvem e faixas reservadas, sem seguir variáveis de proxy. Rede local só com `--private`. Redirecionamento para outra origem exige nova autorização (exceto o canônico `http→https`/`www`).
+- **Sem exploração destrutiva:** só leitura e testes não destrutivos. O teste de redirecionamento aberto usa um domínio que nunca existe (`.invalid`).
+- **Histórico:** as auditorias ficam em `%APPDATA%\qypher\historico` (Windows), `~/Library/Application Support/qypher/historico` (macOS) ou `~/.local/share/qypher/historico` (Linux). `/historico limpar` ou `qypher history --clear` apagam; `--no-history` ou `QYPHER_NO_HISTORY=1` não gravam. Amostras de conteúdo exposto nunca saem nos relatórios.
 
-Detalhes em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) e [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+Detalhes em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) e [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Para relatar uma vulnerabilidade, veja [SECURITY.md](SECURITY.md).
+
+## Desenvolvimento
+
+Pré-requisito: Rust stable (1.88 ou mais novo).
+
+```powershell
+cargo build --release -p qypher-cli          # target/release/qypher(.exe)
+cargo test                                   # testes do motor e do CLI
+cargo clippy --all-targets -- -D warnings
+.\scripts\install-cli.ps1                    # compila e instala para o seu usuário (-WhatIf mostra, -Uninstall desfaz)
+```
+
+Para uma primeira auditoria segura, suba a fixture local, que escuta só em loopback e tem configurações propositalmente incompletas:
+
+```powershell
+node examples/fixture-server.mjs
+qypher scan http://127.0.0.1:8877/ --authorized --private --deep
+```
+
+O site fica em `site/` (Vite + TypeScript, publicado na Vercel); veja [site/README.md](site/README.md). Uma release sai ao enviar uma tag `vX.Y.Z`: o workflow [release.yml](.github/workflows/release.yml) compila os três executáveis e cria a release em rascunho, para revisão antes de publicar.
 
 ## Estrutura
 
 ```text
-apps/desktop/           Interface React, tema de terminal e app Tauri
+crates/qypher-cli/      CLI qypher: sessão interativa, comandos, histórico e prompt de correção
 crates/scanner-core/    Contratos, autorização, política de rede, taxonomia e índice de risco
-crates/scanner-http/    Transporte HTTP/TLS, detectores, descoberta e testes ativos
-crates/scanner-source/  Análise de código local (SAST lexical, segredos, dependências)
-crates/scanner-storage/ SQLite e migrations
-crates/scanner-report/  Relatórios JSON, HTML e PDF
-site/                   Site de divulgação (estático)
-site/experience/        Módulos visuais TypeScript exclusivos do website
-site/public/assets/     Capturas de apresentação e logo em pixel art (SVG)
-apps/showcase/          Vitrine independente do renderer de desenvolvimento
-examples/               Fixture HTTP local para validação do motor
-docs/                   Arquitetura, modelo de ameaças, desenvolvimento e roadmap
+crates/scanner-http/    Transporte HTTP/TLS, detectores, DNS, descoberta e testes ativos
+crates/scanner-source/  Análise de código local (padrões, segredos, dependências)
+crates/scanner-report/  Relatórios JSON, HTML, PDF e SARIF
+site/                   Site público e instaladores (install.ps1, install.sh)
+examples/               Fixture HTTP local para testar o motor
+docs/                   Arquitetura, modelo de ameaças e imagens
 ```
 
 ## Licença
 
-[Apache-2.0](LICENSE).
+[Apache-2.0](LICENSE). Avisos de terceiros em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Desenvolvido por [Pedro Queiroz](https://pqueirozdev.com.br/).

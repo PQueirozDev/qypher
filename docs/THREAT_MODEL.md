@@ -1,8 +1,17 @@
 # Modelo de ameaças do MVP
 
+## Só terminal (10/12/2026)
+
+O Qypher é distribuído só como o CLI `qypher`; menções a Tauri, WebView, IPC, banco SQLite, Lab e extensão de navegador abaixo valem para o aplicativo desktop descontinuado. No CLI, os ativos são a máquina do auditor, o histórico (um JSON por auditoria na pasta de dados do usuário, sem criptografia) e os relatórios. Ameaças próprias do terminal e como são tratadas:
+
+- **Saída do alvo no terminal:** textos vindos do site (títulos, cabeçalhos, evidências) têm sequências de controle removidas antes de serem impressos, para que um site não injete comandos ANSI no terminal de quem audita.
+- **Instalação:** `install.ps1` e `install.sh` baixam só de `github.com/PQueirozDev/qypher/releases` por HTTPS, conferem o SHA-256 publicado junto e não pedem administrador. Quem controla a conta do GitHub ou o domínio do site controla o que é instalado; os executáveis ainda não são assinados.
+- **CI:** fora de um terminal o CLI não pergunta nada, recusa auditar sem `--authorized` e não grava histórico.
+- **Prompt de correção:** `/prompt` só copia texto para a área de transferência; nada é enviado a serviços de IA.
+
 ## Evolução atual
 
-Os controles do incremento atual estão descritos em [EVOLUTION.md](EVOLUTION.md) e [LAB_MODE.md](LAB_MODE.md). O transporte HTTP aceita até 100 operações limitadas por execução; Quick e Deep exigem escopo e consentimentos explícitos. Corpos são processados somente em memória limitada e amostras brutas são descartadas no modelo/IPC/relatórios; a migration 003 remove campos legados de todo o histórico. Leituras incompletas não produzem cobertura completa. Bundles próprios são limitados a três arquivos de 1 MiB cada. A sonda HTTP em outra origem e heapdump não são executados.
+Os controles do incremento atual estão descritos em [EVOLUTION.md](EVOLUTION.md) e [LAB_MODE.md](LAB_MODE.md). O transporte HTTP aceita até 250 operações limitadas por execução; Quick e Deep exigem escopo e consentimentos explícitos. Corpos são processados somente em memória limitada e amostras brutas são descartadas no modelo/IPC/relatórios; a migration 003 remove campos legados de todo o histórico. Leituras incompletas não produzem cobertura completa. Bundles próprios (página e chunks citados neles) são limitados a 15 arquivos de 4 MiB, 16 MiB no total, sempre na mesma origem. A sonda HTTP em outra origem e heapdump não são executados. A única exceção à mesma origem são back-ends Supabase/Firebase autorizados um a um, detectados no próprio site, com sufixo em allowlist, DNS validado e somente GET; a chave pública usada fica só em memória e nenhum conteúdo é guardado.
 
 O Lab recebe credenciais de teste apenas na entrada e as mantém em memória da execução. Não as grava no banco, logs, eventos ou relatórios. Requer recursos fictícios, marcador sintético e baseline válida, permite apenas GET e não segue redirecionamentos. Em homologação exige HTTPS; no ambiente local exige loopback e consentimento de rede privada. Cancelamento é compartilhado com as demais análises. GET ainda pode ter efeitos em um servidor mal implementado; nenhum cenário deve apontar a recursos reais para demonstrar falhas.
 
@@ -39,4 +48,4 @@ Sem autenticação web, exploração destrutiva, brute force, persistência, eva
 
 Não adicionar novos protocolos ou métodos sem rever a autorização e os testes. Não desabilitar validação TLS. Todo salto passa pela allowlist. Endereços especiais e IPv4 mapeado devem ter regressões. Não obedecer variáveis de proxy do ambiente no transporte protegido. A autorização de rede privada nunca deve liberar link-local ou metadados.
 
-Extensão de navegador (0.1.2): análise passiva via Native Messaging, sem rede nova, sem renderizar o alvo no app e com host restrito ao ID da extensão. Ameaças e mitigações em [BROWSER_EXTENSION.md](BROWSER_EXTENSION.md).
+Extensão de navegador (0.1.2): análise passiva via Native Messaging, sem rede nova, sem renderizar o alvo no app e com host restrito ao ID da extensão. Ameaças e mitigações em BROWSER_EXTENSION.md (removido com o app desktop).

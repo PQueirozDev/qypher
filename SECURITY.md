@@ -1,13 +1,15 @@
 # Segurança e divulgação responsável
 
-O Qypher 0.1.0 está em desenvolvimento e não tem release oficial validada. Só a linha de desenvolvimento atual recebe correções neste estágio. Não use como única barreira de segurança ou como prova de conformidade.
+Só a versão mais recente do Qypher recebe correções. Nenhum resultado garante segurança: não use o Qypher como única barreira nem como prova de conformidade.
 
-Use apenas alvos próprios ou explicitamente autorizados. O MVP não implementa exploração, brute force, persistência, evasão ou scans autenticados. Não solicite a inclusão de recursos destrutivos ou execução arbitrária de comandos.
+Use apenas alvos próprios ou explicitamente autorizados. O Qypher não faz exploração, força bruta, persistência, evasão nem varreduras autenticadas, e pedidos de recursos destrutivos ou de execução arbitrária de comandos não serão aceitos.
 
 ## Reportar falhas do Qypher
 
-Antes da publicação, o mantenedor deve habilitar **GitHub Private Vulnerability Reporting** no repositório real. Quando habilitado, use a aba Security → Report a vulnerability para relatos privados. **Esse canal ainda não foi configurado/verificado nesta entrega.** Não publique segredos, payloads com dados reais ou detalhes exploráveis em issues públicas. Caso não haja canal privado disponível, procure o mantenedor pelo contato privado verificado do repositório antes de transmitir detalhes.
+Use o relato privado do GitHub: aba **Security → Report a vulnerability** do repositório. Se ele não estiver disponível, procure o mantenedor pelo contato em https://pqueirozdev.com.br antes de enviar detalhes. Não publique segredos, payloads com dados reais ou detalhes exploráveis em issues públicas.
 
-Inclua versão/commit, SO/WebView, condições, passos mínimos usando fixture local, impacto e evidência sanitizada. Não execute testes sobre terceiros para demonstrar uma falha. Aguarde coordenação com o mantenedor antes da divulgação de detalhes sensíveis. Ainda não há SLA ou programa de recompensa.
+Inclua a versão (`qypher version`), o sistema operacional e o terminal, os passos mínimos usando a fixture local (`examples/fixture-server.mjs`), o impacto e evidência sanitizada. Não teste sistemas de terceiros para demonstrar uma falha. Aguarde a coordenação antes de divulgar detalhes sensíveis. Ainda não há SLA nem programa de recompensa.
 
-Banco e relatórios são dados sensíveis. Sem criptografia de banco/backup neste MVP. Proteja o perfil do usuário e o disco; exclusão SQL não equivale a apagamento forense. Não ignore falhas de certificado TLS.
+## Dados locais
+
+O histórico de auditorias e os relatórios podem conter endereços e detalhes do seu site e ficam sem criptografia na pasta do usuário: proteja sua conta e seu disco. Os instaladores conferem o SHA-256 de cada executável antes de instalar; os executáveis ainda não têm assinatura de código, então o Windows e o macOS podem avisar na primeira execução.

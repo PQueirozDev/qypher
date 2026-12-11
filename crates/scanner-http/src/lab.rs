@@ -118,11 +118,12 @@ impl LabRequest {
             authorized: self.authorized,
             allow_private: self.allow_private,
             path_prefix: self.path_prefix.clone(),
-            max_requests: self.max_requests,
+            max_requests: self.max_requests.into(),
             max_redirects: 0,
             timeout_seconds: self.timeout_seconds,
             discovery: false,
             active_checks: false,
+            external_hosts: vec![],
         }
     }
     pub fn validate(&self) -> Result<(), String> {

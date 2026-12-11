@@ -21,7 +21,7 @@ pub struct ScanConfig {
     pub authorized: bool,
     pub allow_private: bool,
     pub path_prefix: String,
-    pub max_requests: u8,
+    pub max_requests: u16,
     pub max_redirects: u8,
     pub timeout_seconds: u64,
     /// Busca por arquivos expostos e análise do HTML da página. Consentimento próprio.
@@ -30,6 +30,10 @@ pub struct ScanConfig {
     /// Testes ativos não destrutivos (reflexão de origem CORS, métodos HTTP).
     #[serde(default)]
     pub active_checks: bool,
+    /// Back-ends de terceiros (Supabase, Firebase) que o dono autorizou testar, um por um.
+    /// Só leitura, e só se o host também aparecer no próprio site. Ver `policy::external_kind`.
+    #[serde(default)]
+    pub external_hosts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -623,7 +627,7 @@ pub struct Scan {
     pub started_at: String,
     pub finished_at: Option<String>,
     pub status: ScanStatus,
-    pub request_count: u8,
+    pub request_count: u16,
     pub observations: Vec<HttpObservation>,
     pub checks: Vec<CheckResult>,
     pub findings: Vec<Finding>,

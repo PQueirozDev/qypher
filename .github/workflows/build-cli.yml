@@ -1,0 +1,82 @@
+name: Build CLI
+
+# Compila o CLI qypher nos três sistemas e entrega os executáveis como artefatos, com os nomes
+# fixos que os instaladores do site baixam de releases/latest/download/<nome>. Cada um vai com
+# um .sha256 ao lado. Usado pela release e pela compilação de revisão; não publica nada.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: qypher-windows-x64.exe
+          - os: ubuntu-22.04
+            asset: qypher-linux-x64
+          - os: macos-latest
+            asset: qypher-macos-universal
+    runs-on: ${{ matrix.os }}
+    env:
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Compilar
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          case "$RUNNER_OS" in
+            Windows)
+              # CRT estático: o .exe roda sem o Visual C++ Redistributable instalado.
+              RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked -p qypher-cli
+              cp target/release/qypher.exe "out/$ASSET"
+              ;;
+            Linux)
+              cargo build --release --locked -p qypher-cli
+              cp target/release/qypher "out/$ASSET"
+              ;;
+            macOS)
+              # Um só executável para Apple Silicon e Intel.
+              cargo build --release --locked -p qypher-cli --target aarch64-apple-darwin
+              cargo build --release --locked -p qypher-cli --target x86_64-apple-darwin
+              lipo -create -output "out/$ASSET" \
+                target/aarch64-apple-darwin/release/qypher \
+                target/x86_64-apple-darwin/release/qypher
+              # Assinatura ad hoc: o macOS em Apple Silicon só executa binários assinados.
+              codesign --force --sign - "out/$ASSET"
+              ;;
+          esac
+          chmod +x "out/$ASSET"
+      - name: Conferir que o executável roda
+        shell: bash
+        run: ./out/"$ASSET" version
+      - name: SHA-256
+        shell: bash
+        working-directory: out
+        run: |
+          set -euo pipefail
+          if command -v sha256sum >/dev/null; then
+            hash=$(sha256sum "$ASSET" | awk '{print $1}')
+          else
+            hash=$(shasum -a 256 "$ASSET" | awk '{print $1}')
+          fi
+          # Mesmo formato nos três sistemas: "<hash>  <arquivo>".
+          printf '%s  %s\n' "$hash" "$ASSET" > "$ASSET.sha256"
+          cat "$ASSET.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,304 +1,322 @@
+// Teste do site num navegador de verdade (Chrome via Playwright), contra o build em dist/.
+// Sobe um servidor local que imita a Vercel: os cabeçalhos do vercel.json (CSP incluída),
+// cleanUrls e a página 404. Assim uma violação de CSP aparece aqui antes do deploy.
+// Uso: npm run build && npm run test:browser   (SITE_BASE_URL testa um endereço já publicado)
 import { chromium } from '@playwright/test';
-import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 
-const baseURL = process.env.SITE_BASE_URL || 'http://127.0.0.1:4173/';
+const dist = path.resolve(import.meta.dirname, '../dist');
+const shots = process.env.SITE_SHOTS || path.join(os.tmpdir(), 'qypher-site-shots');
+await fs.mkdir(shots, { recursive: true });
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json',
+};
+
+async function vercelLikeServer() {
+  const config = JSON.parse(await fs.readFile(path.resolve(import.meta.dirname, '../vercel.json'), 'utf8'));
+  const rules = config.headers.map(({ source, headers }) => ({
+    pattern: new RegExp(`^${source.replace(/\.(?!\*)/g, '\\.')}$`),
+    headers,
+  }));
+  const file = async (relative) => {
+    const full = path.resolve(dist, `.${relative}`);
+    if (!full.startsWith(dist)) return null;
+    try {
+      return (await fs.stat(full)).isFile() ? full : null;
+    } catch {
+      return null;
+    }
+  };
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    let pathname = decodeURIComponent(url.pathname);
+    if (pathname.endsWith('.html')) {
+      res.writeHead(308, { Location: pathname.replace(/(index)?\.html$/, '') });
+      res.end();
+      return;
+    }
+    let found = await file(pathname === '/' ? '/index.html' : pathname);
+    if (!found && !path.extname(pathname)) found = await file(`${pathname}.html`);
+    let status = 200;
+    if (!found) {
+      status = 404;
+      found = path.join(dist, '404.html');
+    }
+    const headers = { 'Content-Type': TYPES[path.extname(found)] ?? 'application/octet-stream' };
+    for (const rule of rules) {
+      if (!rule.pattern.test(url.pathname)) continue;
+      for (const { key, value } of rule.headers) headers[key] = value;
+    }
+    res.writeHead(status, headers);
+    res.end(await fs.readFile(found));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return server;
+}
+
+const server = process.env.SITE_BASE_URL ? null : await vercelLikeServer();
+const base = process.env.SITE_BASE_URL || `http://127.0.0.1:${server.address().port}/`;
+const origin = new URL(base).origin;
+const axeSource = await fs.readFile(
+  path.resolve(import.meta.dirname, '../../node_modules/axe-core/axe.min.js'),
+  'utf8',
+);
+const WINDOWS_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+const MAC_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15';
+
 const browser = await chromium.launch({
   channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome',
   headless: true,
 });
-const errors = [];
+const problems = [];
 const summary = {};
-const artifactDirectory = new URL('../../tmp/visual2/', import.meta.url);
-await fs.mkdir(artifactDirectory, { recursive: true });
-const artifact = (name) => new URL(name, artifactDirectory).pathname.replace(/^\/([A-Z]:)/, '$1');
-const axeSource = await fs.readFile(
-  new URL('../../node_modules/axe-core/axe.min.js', import.meta.url),
-  'utf8',
-);
-async function axe(page) {
-  await page.addScriptTag({ content: axeSource });
-  return page.evaluate(async () =>
+
+/** Página com coleta de erros de script, de console (CSP entra aqui) e de pedidos externos. */
+async function open(context, url, label, { notFound = false } = {}) {
+  const page = await context.newPage();
+  const documentUrl = new URL(url, base).href;
+  page.on('pageerror', (error) => problems.push(`${label}: erro de script: ${error.message}`));
+  page.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    // Na página 404, o próprio documento responder 404 é o esperado.
+    if (notFound && message.location().url === documentUrl && /status of 404/.test(message.text())) return;
+    problems.push(`${label}: console: ${message.text()}`);
+  });
+  page.on('request', (request) => {
+    const target = new URL(request.url());
+    if (target.protocol !== 'data:' && target.origin !== origin) {
+      problems.push(`${label}: pedido externo: ${request.url()}`);
+    }
+  });
+  const response = await page.goto(new URL(url, base).href);
+  return { page, response };
+}
+
+async function axe(page, label) {
+  // Pelo protocolo de depuração: a CSP do site (corretamente) barra <script> injetado.
+  await page.evaluate(axeSource);
+  const violations = await page.evaluate(async () =>
     (
       await window.axe.run(document, {
-        runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] },
+        runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
       })
-    ).violations.map(({ id, nodes }) => ({
-      id,
-      nodes: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })),
-    })),
+    ).violations.map(({ id, nodes }) => `${id} (${nodes.map((n) => n.target.join(' ')).join(', ')})`),
   );
+  for (const v of violations) problems.push(`${label}: acessibilidade: ${v}`);
+}
+
+/** Rola a página inteira devagar, como uma pessoa, para disparar revelações e a frase. */
+async function scrollThrough(page) {
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  for (let y = 0; y <= height; y += 300) {
+    await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(60);
+  }
+  await page.waitForTimeout(900);
 }
 
 try {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
-  // Release simulada: o download direto não depende da rede nem do release real.
-  const releaseApi = 'https://api.github.com/repos/PQueirozDev/qypher/releases/latest';
-  const download = (name) =>
-    `https://github.com/PQueirozDev/qypher/releases/download/v9.9.9/${name}`;
-  await context.route(releaseApi, (route) =>
-    route.fulfill({
-      contentType: 'application/json',
-      body: JSON.stringify({
-        tag_name: 'v9.9.9',
-        assets: [
-          'latest.json',
-          'Qypher_9.9.9_x64-setup.exe.sig',
-          'Qypher_9.9.9_x64-setup.exe',
-          'Qypher_9.9.9_universal.dmg',
-          'Qypher_9.9.9_amd64.AppImage',
-        ].map((name) => ({ name, size: 5172615, browser_download_url: download(name) })),
-      }),
-    }),
-  );
-  const page = await context.newPage();
-  page.on('pageerror', (error) => errors.push(error.message));
-  const requests = [];
-  page.on('request', (request) => requests.push(request.url()));
-  await page.clock.install();
-  assert.equal((await page.goto(baseURL)).status(), 200);
-  await page.locator('.feature-icon').first().waitFor();
-  await page.clock.runFor(2500);
-  assert(Number(await page.locator('.blip-a').getAttribute('data-detections')) >= 1);
-  assert.equal(await page.locator('#radar-panel').getAttribute('data-finding'), 'csp');
-  assert.equal(await page.locator('#radar-feed [data-finding="csp"]').count(), 1);
-  const cspPulse = await page.locator('.blip-a').getAttribute('data-detections');
-  await page.locator('.blip-a').click();
-  assert.equal(await page.locator('.blip-a').getAttribute('aria-pressed'), 'true');
-  await page.mouse.move(10, 10);
-  await page.clock.runFor(11000);
-  assert.equal(await page.locator('#radar-panel').getAttribute('data-finding'), 'csp');
-  assert.equal(await page.locator('#radar-panel').getAttribute('data-mode'), 'pinned');
-  assert(Number(await page.locator('.blip-c').getAttribute('data-detections')) >= 1);
-  assert(Number(await page.locator('.blip-b').getAttribute('data-detections')) >= 1);
-  assert.equal(await page.locator('#radar-feed li[data-finding]').count(), 3);
-  await page.locator('#radar-auto').click();
-  await page.locator('.blip-c').focus();
-  await page.keyboard.press('Enter');
-  assert.equal(await page.locator('#radar-panel').getAttribute('data-finding'), 'env');
-  assert.equal(await page.locator('.blip-c').getAttribute('aria-pressed'), 'true');
-  await page.keyboard.press('Escape');
-  assert.equal(await page.locator('.blip-c').getAttribute('aria-pressed'), 'false');
-  await page.locator('.blip-a').hover();
-  await page.clock.runFor(2200);
-  assert.equal(await page.locator('#radar-panel').getAttribute('data-finding'), 'csp');
-  await page.mouse.move(10, 10);
-  summary.radar = {
-    scanSynchronization: 'passed',
-    pinAcrossSweep: 'passed',
-    keyboardSelection: 'passed',
-    threeSharedEvents: 'passed',
-    initialDetections: cspPulse,
-  };
-
-  await page.locator('#motion-toggle').click();
-  const sweep = await page
-    .locator('.radar-scene')
-    .evaluate((el) => el.style.getPropertyValue('--sweep'));
-  await page.clock.runFor(1500);
-  assert.equal(
-    await page.locator('.radar-scene').evaluate((el) => el.style.getPropertyValue('--sweep')),
-    sweep,
-  );
-  await page.locator('#motion-toggle').click();
-  await page.locator('#terminal-preview').scrollIntoViewIfNeeded();
-  await page.clock.runFor(6500);
-  assert.equal(await page.locator('.terminal-line.pending').count(), 0);
-  await page.locator('[data-command="help"]').click();
-  assert.match(await page.locator('#command-output').innerText(), /help.*comandos disponíveis/s);
-  await page.locator('#demo-command').fill('<img src=x onerror=alert(1)>');
-  await page.locator('#demo-form').evaluate((form) => form.requestSubmit());
-  assert.match(await page.locator('#command-output').innerText(), /Comando indisponível/);
-  assert.equal(await page.locator('#command-output img').count(), 0);
-  await page.locator('[data-command="clear"]').click();
-  assert.equal(
-    await page
-      .locator('#command-output')
-      .innerText()
-      .catch(() => ''),
-    '',
-  );
-  assert.equal(await page.locator('.terminal-output').isHidden(), true);
-  await page.locator('[data-command="about"]').click();
-  assert.match(await page.locator('#command-output').innerText(), /QYPHER/);
-  await page.locator('[data-command="demo"]').click();
-  await page.clock.runFor(6500);
-  assert.equal(await page.locator('.terminal-output').isVisible(), true);
-  assert.equal(await page.locator('.terminal-line.pending').count(), 0);
-  await page.locator('#crt-toggle').uncheck();
-  assert.equal(await page.locator('#terminal-preview').getAttribute('data-crt'), 'off');
-  await page.locator('#crt-toggle').check();
-  summary.terminal = {
-    guidedDemo: 'passed',
-    fourCommands: 'passed',
-    unsupportedInputRejected: 'passed',
-    noInjectedElements: 'passed',
-    crtSwitch: 'passed',
-  };
-
-  await page.locator('#tab-interface').click();
-  assert.equal(await page.locator('#terminal-preview').isHidden(), true);
-  await page.waitForFunction(
-    () => document.querySelector('#interface-preview img').naturalWidth > 0,
-  );
-  assert.equal(
-    await page.locator('#interface-preview img').evaluate((img) => img.naturalWidth),
-    1440,
-  );
-  await page.keyboard.press('ArrowLeft');
-  assert.equal(await page.locator('#tab-terminal').getAttribute('aria-selected'), 'true');
-  assert.equal(await page.locator('#interface-preview').isHidden(), true);
-  summary.gallery = 'real screenshot and keyboard tabs passed';
-  await page.evaluate(() => {
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-    document.dispatchEvent(new Event('visibilitychange'));
+  // ---- Desktop, Windows ----
+  const desktop = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    userAgent: WINDOWS_UA,
+    permissions: ['clipboard-read', 'clipboard-write'],
   });
-  const hiddenCanvas = await page.locator('#ambient').evaluate((el) => el.toDataURL());
-  await page.clock.runFor(1200);
-  assert.equal(await page.locator('#ambient').evaluate((el) => el.toDataURL()), hiddenCanvas);
-  await page.evaluate(() => {
-    delete document.hidden;
-    document.dispatchEvent(new Event('visibilitychange'));
-  });
-  summary.visibility = 'animation suspension and resumption on visibilitychange passed';
+  const { page, response } = await open(desktop, '/', 'desktop');
+  assert.equal(response.status(), 200);
+  const csp = response.headers()['content-security-policy'] ?? '';
+  if (!process.env.SITE_BASE_URL) assert.match(csp, /script-src 'self'/);
 
-  const links = await page
-    .locator('a[href]')
-    .evaluateAll((anchors) => anchors.map((anchor) => anchor.getAttribute('href')));
-  for (const hash of links.filter((link) => link.startsWith('#')))
-    assert.equal(await page.locator(hash).count(), 1, hash);
-  assert.equal(await page.locator('.get').count(), 3);
-  for (const target of [
-    'https://github.com/PQueirozDev/qypher',
-    'https://github.com/PQueirozDev/qypher/releases/latest',
-    'https://github.com/PQueirozDev/qypher#readme',
-    'https://pqueirozdev.com.br/',
-  ])
-    assert(links.includes(target), target);
-  summary.links = 'anchors, GitHub, three release links and portfolio preserved';
-
-  const hero = page.locator('[data-download-hero]');
-  assert.equal(await hero.getAttribute('href'), download('Qypher_9.9.9_x64-setup.exe'));
-  assert.equal(await page.locator('[data-download-label]').textContent(), 'Baixar para Windows');
-  assert.equal(await page.locator('[data-download-hint]').isVisible(), true);
-  assert.deepEqual(
-    await page.locator('.dl-card .get').evaluateAll((links) => links.map((link) => link.href)),
-    [
-      download('Qypher_9.9.9_x64-setup.exe'),
-      download('Qypher_9.9.9_amd64.AppImage'),
-      download('Qypher_9.9.9_universal.dmg'),
-    ],
+  assert.equal(
+    (await page.locator('h1').innerText()).replace(/\s+/g, ' '),
+    'Descubra o que o seu site está deixando vazar',
   );
-  summary.directDownload = 'hero, header and cards point straight at the matching installer';
+  // Sistema detectado e comando oficial (o servidor local é HTTP, então vale o endereço canônico).
+  const hero = page.locator('#instalar');
+  await assert.doesNotReject(hero.locator('#hero-panel-windows').waitFor({ state: 'visible' }));
+  assert.equal(await hero.locator('#hero-panel-unix').isVisible(), false);
+  const windowsCommand = (await hero.locator('[data-command="windows"]').innerText()).trim();
+  assert.equal(windowsCommand, 'irm https://qypher.pqueirozdev.com.br/install.ps1 | iex');
 
-  summary.layouts = [];
-  for (const width of [320, 360, 390, 768, 1024, 1440, 1920]) {
-    await page.setViewportSize({ width, height: 1000 });
-    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
-    await page.clock.runFor(150);
-    assert.equal(
-      await page.evaluate(() => document.documentElement.scrollWidth),
-      width,
-      `Overflow at ${width}`,
-    );
-    // Every marker must remain reachable, rather than sit underneath the panel.
-    for (const selector of ['.blip-a', '.blip-b', '.blip-c']) {
-      const accessible = await page.locator(selector).evaluate((el) => {
-        const box = el.getBoundingClientRect();
-        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-        return hit === el || el.contains(hit);
-      });
-      // Mobile's orbit can be below the current viewport; scroll to it first.
-      if (!accessible) {
-        await page.locator(selector).scrollIntoViewIfNeeded();
-        await page.clock.runFor(100);
-        assert(
-          await page.locator(selector).evaluate((el) => {
-            const box = el.getBoundingClientRect();
-            return el.contains(
-              document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2),
-            );
-          }),
-          `Marker obscured at ${width}: ${selector}`,
-        );
-      }
-    }
-    summary.layouts.push(width);
-  }
-  await page.setViewportSize({ width: 1440, height: 1100 });
-  await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
-  await page.clock.runFor(300);
-  summary.desktopAxe = await axe(page);
-  await page.screenshot({ path: artifact('hero-desktop.png') });
-  await page.locator('#produto').scrollIntoViewIfNeeded();
-  await page.clock.runFor(6000);
-  await page.screenshot({ path: artifact('terminal-desktop.png') });
-  await page.locator('#tab-interface').click();
-  await page.screenshot({ path: artifact('interface-desktop.png') });
-  await page.locator('#tab-terminal').click();
+  // Copiar: área de transferência recebe o comando e o botão confirma sem sumir.
+  await hero.locator('[data-copy="windows"]').click();
+  await page.waitForFunction(() =>
+    document.querySelector('[data-copy="windows"]')?.textContent?.includes('Copiado'),
+  );
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), windowsCommand);
+  summary.copy = 'ok';
 
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.clock.runFor(200);
-  assert.equal(await page.locator('#motion-toggle').isDisabled(), true);
-  assert.equal(await page.locator('.terminal-line.pending').count(), 0);
-  const canvas = await page.locator('#ambient').evaluate((el) => el.toDataURL());
-  await page.clock.runFor(1000);
-  assert.equal(await page.locator('#ambient').evaluate((el) => el.toDataURL()), canvas);
-  const ascii = await page.locator('#ascii-logo').textContent();
-  await page.clock.runFor(1000);
-  assert.equal(await page.locator('#ascii-logo').textContent(), ascii);
-  summary.reducedMotion = 'static canvas, ASCII, complete terminal and readable panels passed';
+  // Abas pelo teclado, sincronizadas entre o topo e a chamada final.
+  await hero.locator('#hero-tab-windows').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await hero.locator('#hero-tab-unix').getAttribute('aria-selected'), 'true');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'hero-tab-unix');
+  assert.equal(await page.locator('#cta-panel-unix').isHidden(), false);
+  assert.match(
+    await hero.locator('[data-command="unix"]').innerText(),
+    /^curl -fsSL https:\/\/qypher.pqueirozdev.com.br\/install\.sh \| sh$/,
+  );
+  await page.keyboard.press('Home');
+  assert.equal(await hero.locator('#hero-tab-windows').getAttribute('aria-selected'), 'true');
 
-  const touch = await browser.newPage({
-    viewport: { width: 390, height: 844 },
-    hasTouch: true,
-    isMobile: true,
+  // Demo do terminal: termina sozinha, com o resumo e o botão de repetir.
+  await page.locator('[data-replay]:not([hidden])').waitFor({ timeout: 20000 });
+  assert.equal(await page.locator('[data-screen] .is-pending').count(), 0);
+  assert.match(await page.locator('[data-result]').innerText(), /Auditoria concluída/);
+  await page.locator('[data-terminal]').screenshot({ path: path.join(shots, 'terminal.png') });
+  summary.terminal = 'ok';
+
+  // Rolagem: revelações, frase de destaque e item atual na navegação.
+  await scrollThrough(page);
+  const hidden = await page.locator('.reveal:not(.is-visible)').count();
+  assert.equal(hidden, 0, `${hidden} blocos não apareceram ao rolar`);
+  const words = await page.locator('[data-tagline] .word').count();
+  assert.equal(await page.locator('[data-tagline] .word.is-lit').count(), words);
+  await page.evaluate(() => document.getElementById('como-funciona')?.scrollIntoView({ block: 'start' }));
+  await page.waitForTimeout(1500);
+  assert.equal(
+    await page.locator('.nav-links a[aria-current]').innerText(),
+    'Como instalar',
+  );
+
+  // Dúvidas abrem e fecham.
+  const faq = page.locator('.faq-item').first();
+  await faq.locator('summary').click();
+  assert.equal(await faq.evaluate((d) => d.open), true);
+  await faq.locator('summary').click();
+  assert.equal(await faq.evaluate((d) => d.open), false);
+
+  // Nada pode passar da largura da janela.
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.evaluate(() => scrollTo(0, 0));
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(shots, 'desktop-top.png') });
+  await page.screenshot({ path: path.join(shots, 'desktop-full.png'), fullPage: true });
+  await axe(page, 'desktop');
+
+  // Falha ao copiar: mensagem visível e o comando fica selecionado para Ctrl+C.
+  const blocked = await browser.newContext({ viewport: { width: 1280, height: 800 }, userAgent: WINDOWS_UA });
+  await blocked.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: () => Promise.reject(new Error('negado')) },
+    });
+  });
+  const { page: noClip } = await open(blocked, '/', 'sem-clipboard');
+  await noClip.locator('#instalar [data-copy="windows"]').click();
+  const status = noClip.locator('#instalar [data-copy-status]');
+  await noClip.waitForFunction(() =>
+    document.querySelector('#instalar [data-copy-status]')?.textContent?.includes('Ctrl+C'),
+  );
+  assert.equal(await status.isVisible(), true);
+  assert.equal(
+    await noClip.evaluate(() => getSelection()?.toString().trim()),
+    'irm https://qypher.pqueirozdev.com.br/install.ps1 | iex',
+  );
+  summary.copyFallback = 'ok';
+
+  // ---- macOS: aba certa já aberta ----
+  const mac = await browser.newContext({ viewport: { width: 1280, height: 800 }, userAgent: MAC_UA });
+  // O Chrome de teste roda no Windows: só o userAgent não basta, a plataforma também precisa mudar.
+  await mac.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
+    Object.defineProperty(navigator, 'userAgentData', { get: () => ({ platform: 'macOS' }) });
+  });
+  const { page: macPage } = await open(mac, '/', 'mac');
+  assert.equal(await macPage.locator('#hero-tab-unix').getAttribute('aria-selected'), 'true');
+  assert.equal(await macPage.locator('#hero-panel-unix').isVisible(), true);
+
+  // ---- Movimento reduzido: tudo no estado final, sem animação ----
+  const calm = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
     reducedMotion: 'reduce',
+    userAgent: WINDOWS_UA,
   });
-  touch.on('pageerror', (error) => errors.push(error.message));
-  await touch.goto(baseURL);
-  await touch.locator('#motion-toggle:disabled').waitFor();
-  await touch.locator('.menu-toggle').tap();
-  assert.equal(await touch.locator('#navigation').isVisible(), true);
-  await touch.keyboard.press('Escape');
-  assert.equal(await touch.locator('.menu-toggle').getAttribute('aria-expanded'), 'false');
-  await touch.locator('.blip-c').tap();
-  assert.equal(await touch.locator('#radar-panel').getAttribute('data-finding'), 'env');
-  assert.equal(await touch.locator('#radar-panel').getAttribute('data-mode'), 'pinned');
-  assert.equal(
-    await touch.locator('.cursor-halo').evaluate((el) => getComputedStyle(el).display),
-    'none',
-  );
-  const panelBox = await touch.locator('#radar-panel').boundingBox();
-  const orbitBox = await touch.locator('.radar-parallax').boundingBox();
-  assert(panelBox.y >= orbitBox.y + orbitBox.height, 'Mobile panel should follow the orbit');
-  summary.mobileAxe = await axe(touch);
-  await touch.evaluate(() => scrollTo(0, 0));
-  await touch.screenshot({ path: artifact('mobile.png'), fullPage: true });
-  summary.touch = 'menu, marker selection, panel positioning and native cursor passed';
-  const nojs = await browser.newPage({
-    javaScriptEnabled: false,
+  const { page: calmPage } = await open(calm, '/', 'movimento-reduzido');
+  assert.equal(await calmPage.locator('[data-screen] .is-pending').count(), 0);
+  assert.equal(await calmPage.locator('[data-replay]').isHidden(), true);
+  const calmWords = await calmPage.locator('[data-tagline] .word').count();
+  assert.equal(await calmPage.locator('[data-tagline] .word.is-lit').count(), calmWords);
+
+  // ---- Celular ----
+  const phone = await browser.newContext({
     viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    // Em DPR 2 a captura da página inteira passa do limite do Chrome (16.384 px) e se repete.
+    deviceScaleFactor: 1,
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36',
   });
-  await nojs.goto(baseURL);
-  assert.equal(await nojs.locator('.terminal-line').count(), 7);
-  assert.equal(await nojs.locator('.terminal-line.pending').count(), 0);
-  assert.equal(await nojs.locator('#demo-form').isHidden(), true);
-  summary.withoutJavaScript =
-    'essential content and guided example visible; interactive commands hidden';
-  summary.unexpectedRequests = [...new Set(requests)].filter(
-    (url) =>
-      !url.startsWith(baseURL.replace(/\/$/, '')) &&
-      !url.startsWith('https://fonts.') &&
-      url !== releaseApi,
-  );
-  summary.errors = errors;
-  await fs.writeFile(new URL('results.json', artifactDirectory), JSON.stringify(summary, null, 2));
-  console.log(JSON.stringify(summary, null, 2));
-  assert.deepEqual(errors, []);
-  assert.deepEqual(summary.desktopAxe, []);
-  assert.deepEqual(summary.mobileAxe, []);
-  assert.deepEqual(summary.unexpectedRequests, []);
+  const { page: mobile } = await open(phone, '/', 'celular');
+  const toggle = mobile.locator('[data-menu-toggle]');
+  assert.equal(await toggle.isVisible(), true);
+  await toggle.click();
+  await mobile.locator('#menu.is-open').waitFor();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(await mobile.evaluate(() => document.querySelector('main')?.inert), true);
+  await mobile.waitForTimeout(600);
+  await mobile.screenshot({ path: path.join(shots, 'mobile-menu.png') });
+  await mobile.keyboard.press('Escape');
+  await mobile.locator('#menu').waitFor({ state: 'hidden' });
+  assert.equal(await mobile.evaluate(() => document.querySelector('main')?.inert), false);
+  // Um link do menu leva à seção e fecha o menu.
+  await toggle.click();
+  await mobile.locator('#menu.is-open').waitFor();
+  await mobile.locator('#menu a[href="#duvidas"]').click();
+  await mobile.locator('#menu').waitFor({ state: 'hidden' });
+  await mobile.waitForTimeout(800);
+  assert.ok((await mobile.evaluate(() => scrollY)) > 1000, 'o link do menu não rolou até a seção');
+  await mobile.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
+  await scrollThrough(mobile);
+  await mobile.locator('[data-replay]:not([hidden])').waitFor({ timeout: 20000 });
+  assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await mobile.evaluate(() => scrollTo(0, 0));
+  await mobile.waitForTimeout(300);
+  await mobile.screenshot({ path: path.join(shots, 'mobile-full.png'), fullPage: true });
+  await axe(mobile, 'celular');
+
+  // ---- Páginas internas ----
+  const { page: privacy, response: privacyResponse } = await open(desktop, '/privacidade', 'privacidade');
+  assert.equal(privacyResponse.status(), 200);
+  assert.equal(await privacy.locator('.nav-links a[aria-current="page"]').innerText(), 'Privacidade');
+  await privacy.screenshot({ path: path.join(shots, 'privacidade.png'), fullPage: true });
+  await axe(privacy, 'privacidade');
+
+  const { page: missing, response: missingResponse } = await open(desktop, '/nao-existe', '404', {
+    notFound: true,
+  });
+  if (!process.env.SITE_BASE_URL) assert.equal(missingResponse.status(), 404);
+  assert.equal(await missing.locator('h1').innerText(), 'Esta página não existe');
+  assert.equal(await missing.locator('[data-path]').innerText(), '/nao-existe');
+  await missing.screenshot({ path: path.join(shots, '404.png') });
+  await axe(missing, '404');
+
+  // ---- Instaladores: texto puro em UTF-8, legíveis no navegador ----
+  for (const script of ['install.ps1', 'install.sh']) {
+    const res = await fetch(new URL(script, base));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8');
+  }
+  summary.installers = 'text/plain; charset=utf-8';
 } finally {
   await browser.close();
+  server?.close();
 }
+
+summary.screenshots = shots;
+summary.problems = problems;
+console.log(JSON.stringify(summary, null, 2));
+if (problems.length) process.exit(1);

@@ -1,7 +1,8 @@
 name: Release
 
-# Publica instaladores ao enviar uma tag "vX.Y.Z". A release sai como rascunho
-# para revisão antes de ficar pública.
+# Ao enviar uma tag "vX.Y.Z", compila o CLI nos três sistemas e cria a release em rascunho,
+# para revisão antes de ficar pública. Depois de publicada, os instaladores do site
+# (install.ps1 e install.sh) passam a baixar dela, pelos nomes fixos dos arquivos.
 on:
   push:
     tags:
@@ -9,56 +10,88 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            args: ''
-          - os: ubuntu-22.04
-            args: ''
-          # Um único .dmg universal (Apple Silicon + Intel).
-          - os: macos-latest
-            args: '--target universal-apple-darwin'
-    runs-on: ${{ matrix.os }}
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - name: Pré-requisitos do Linux
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev build-essential
-      - name: Instalar dependências npm
-        shell: bash
-        run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
       # Numa tag, a tag precisa ser v<versão>; manualmente, a tag é derivada da versão.
-      - name: Conferir versões
+      - id: check
         run: node scripts/check-version.mjs
-      - name: Compilar e publicar instaladores
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Obrigatórias: createUpdaterArtifacts exige a assinatura do atualizador automático.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build-cli.yml
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
         with:
-          projectPath: apps/desktop
-          # __VERSION__ vem do tauri.conf.json: um disparo manual a partir da main não cria
-          # mais uma release chamada "main".
-          tagName: v__VERSION__
-          releaseName: 'Qypher v__VERSION__'
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Conferir os arquivos
+        run: |
+          set -euo pipefail
+          for asset in qypher-windows-x64.exe qypher-linux-x64 qypher-macos-universal; do
+            test -s "dist/$asset" && test -s "dist/$asset.sha256"
+            (cd dist && sha256sum -c "$asset.sha256")
+          done
+      - name: Notas da versão (do CHANGELOG)
+        run: |
+          set -euo pipefail
+          awk -v v="$VERSION" '
+            index($0, "## " v) == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then echo "Qypher $VERSION." > notes.md; fi
+          cat >> notes.md <<'EOF'
+
+          ## Instalar
+
+          Windows (PowerShell):
+
+              irm https://qypher.pqueirozdev.com.br/install.ps1 | iex
+
+          Linux e macOS:
+
+              curl -fsSL https://qypher.pqueirozdev.com.br/install.sh | sh
+
+          Cada executável tem um `.sha256` ao lado, que os instaladores conferem antes de instalar.
+          EOF
+      - name: Criar a release em rascunho
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            # Só um rascunho pode receber os arquivos de novo: uma release publicada nunca muda.
+            if [ "$draft" != "true" ]; then
+              echo "A release $tag já foi publicada; crie uma versão nova." >&2
+              exit 1
+            fi
+            gh release upload "$tag" dist/* --clobber
+            gh release edit "$tag" --notes-file notes.md
+          else
+            gh release create "$tag" dist/* --draft --title "Qypher $tag" \
+              --notes-file notes.md --target "$GITHUB_SHA"
+          fi

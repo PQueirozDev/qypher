@@ -1,43 +1,8 @@
 //! Leak Hunter works on local strings only. Values are discarded before a finding is built.
 use crate::{SourceFinding, SECRETS_DETECTOR_VERSION};
+use scanner_core::secrets::{entropy, placeholder, public_key, scan_text};
 use scanner_core::Severity;
 use sha2::{Digest, Sha256};
-
-fn entropy(value: &str) -> f64 {
-    let mut frequencies = [0usize; 256];
-    for byte in value.bytes() {
-        frequencies[byte as usize] += 1;
-    }
-    let length = value.len() as f64;
-    frequencies
-        .iter()
-        .filter(|n| **n > 0)
-        .map(|n| {
-            let p = *n as f64 / length;
-            -p * p.log2()
-        })
-        .sum()
-}
-
-fn placeholder(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    [
-        "example",
-        "placeholder",
-        "changeme",
-        "replace_me",
-        "your_key",
-        "your_token",
-        "test-only",
-        "dummy",
-        "redacted",
-        "process.env",
-        "os.environ",
-        "${",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
-}
 
 fn literal<'a>(path: &str, value: &'a str) -> Option<&'a str> {
     let value = value.trim();
@@ -73,47 +38,6 @@ fn literal<'a>(path: &str, value: &'a str) -> Option<&'a str> {
     } else {
         None
     }
-}
-
-fn jwt_role(value: &str) -> Option<String> {
-    let mut segments = value.split('.');
-    let _header = segments.next()?;
-    let payload = segments.next()?;
-    let _signature = segments.next()?;
-    if segments.next().is_some() || payload.len() > 4096 || payload.len() % 4 == 1 {
-        return None;
-    }
-    let mut decoded = Vec::new();
-    let mut accumulator = 0u32;
-    let mut bits = 0u32;
-    for byte in payload.bytes().take_while(|b| *b != b'=') {
-        let digit = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'-' | b'+' => 62,
-            b'_' | b'/' => 63,
-            _ => return None,
-        };
-        accumulator = (accumulator << 6) | u32::from(digit);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            decoded.push((accumulator >> bits) as u8);
-        }
-    }
-    let value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
-    value
-        .get("role")?
-        .as_str()
-        .filter(|role| role.len() < 64)
-        .map(str::to_string)
-}
-
-fn public_key(value: &str, firebase_context: bool) -> bool {
-    value.starts_with("sb_publishable_")
-        || (firebase_context && value.starts_with("AIza"))
-        || jwt_role(value).is_some_and(|role| role == "anon")
 }
 
 fn credential(
@@ -162,64 +86,17 @@ pub fn analyze_line(
             Severity::High,
         ));
     }
-    for word in line.split(|c: char| !c.is_ascii_alphanumeric() && !"_-.".contains(c)) {
-        if placeholder(word) {
-            continue;
-        }
-        let github_classic = word.strip_prefix("ghp_").is_some_and(|body| {
-            (40..=255).contains(&word.len()) && body.bytes().all(|b| b.is_ascii_alphanumeric())
-        });
-        let aws = word
-            .strip_prefix("AKIA")
-            .or_else(|| word.strip_prefix("ASIA"))
-            .is_some_and(|body| {
-                word.len() == 20
-                    && word
-                        .bytes()
-                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                    && entropy(body) >= 2.0
-            });
-        let known = if github_classic
-            || (word.starts_with("github_pat_")
-                && (40..=255).contains(&word.len())
-                && entropy(word) >= 3.0)
-        {
-            Some((
-                "possível token GitHub",
-                "secrets.possible-credential",
-                Severity::High,
-            ))
-        } else if aws {
-            Some((
-                "identificador de chave AWS",
-                "secrets.possible-credential",
-                Severity::Medium,
-            ))
-        } else if word.starts_with("sb_secret_") && word.len() >= 24 && entropy(word) >= 3.0 {
-            Some((
-                "possível chave privilegiada Supabase",
-                "leaks.supabase-service-key",
-                Severity::High,
-            ))
-        } else if (word.starts_with("sk_live_") || word.starts_with("sk_test_"))
-            && word.len() >= 24
-            && entropy(word) >= 3.0
-        {
-            Some(("possível chave Stripe", "leaks.stripe-key", Severity::High))
-        } else if word.starts_with("eyJ")
-            && jwt_role(word).is_some_and(|role| role == "service_role")
-        {
-            Some((
-                "JWT com papel service_role declarado",
-                "leaks.supabase-service-key",
-                Severity::High,
-            ))
+    // Catálogo compartilhado com a auditoria web (prefixos de provedores, JWT service_role,
+    // webhooks, variáveis públicas de build com nome de segredo).
+    if let Some(m) = scan_text(line).into_iter().next() {
+        let confidence = if m.confidence == "heuristic" {
+            "contextual"
         } else {
-            None
+            "pattern"
         };
-        if let Some((kind, rule, severity)) = known {
-            return Some(credential(kind, rule, path, number, "pattern", severity));
-        }
+        return Some(credential(
+            m.label, m.rule, path, number, confidence, m.severity,
+        ));
     }
     let (key, value) = line.split_once('=').or_else(|| line.split_once(':'))?;
     let key = key.to_ascii_lowercase();
@@ -258,6 +135,7 @@ pub fn analyze_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scanner_core::secrets::jwt_role;
     #[test]
     fn entropy_needs_credential_context_and_values_are_never_retained() {
         let value = "A9xQ2vL8mR4cT6zN1pS5uW3k";
@@ -290,7 +168,7 @@ mod tests {
     fn legitimate_public_keys_are_not_credentials_by_themselves() {
         assert!(analyze_line(
             "src/config.ts",
-            "const apiKey = 'AIzaSyA9xQ2vL8mR4cT6zN1pS5uW3k';",
+            concat!("const apiKey = 'AI", "zaSyA9xQ2vL8mR4cT6zN1pS5uW3k';"),
             1,
             true
         )

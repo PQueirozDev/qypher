@@ -8,7 +8,7 @@ use url::{Host, Url};
 pub struct PolicyError(pub String);
 
 /// Teto de requisições por execução (inclui sondas TLS, exposição e testes ativos).
-pub const MAX_REQUESTS: u8 = 100;
+pub const MAX_REQUESTS: u16 = 250;
 
 fn reject<T>(message: &str) -> Result<T, PolicyError> {
     Err(PolicyError(message.into()))
@@ -50,7 +50,7 @@ impl ScanConfig {
             || !(2..=30).contains(&self.timeout_seconds)
         {
             return reject(
-                "Limites inválidos: 1–100 requisições, 0–5 redirecionamentos, timeout 2–30 s.",
+                "Limites inválidos: 1–250 requisições, 0–5 redirecionamentos, timeout 2–30 s.",
             );
         }
         if !self.path_prefix.starts_with('/')
@@ -62,9 +62,27 @@ impl ScanConfig {
         {
             return reject("Prefixo de caminho inválido.");
         }
+        if self.external_hosts.len() > MAX_EXTERNAL_HOSTS {
+            return reject("No máximo 4 back-ends externos por auditoria.");
+        }
+        if let Some(host) = self
+            .external_hosts
+            .iter()
+            .find(|h| external_kind(h).is_none())
+        {
+            let shown: String = host.chars().take(80).collect();
+            return reject(&format!(
+                "Host externo não aceito: {shown}. Só projetos Supabase (*.supabase.co), Realtime Database (*.firebaseio.com, *.firebasedatabase.app) e buckets do Firebase Storage (*.appspot.com, *.firebasestorage.app)."
+            ));
+        }
         let url = parse_target(&self.url)?;
         self.check_url(&url)?;
         Ok(url)
+    }
+
+    /// O dono autorizou testar este back-end externo.
+    pub fn external_allowed(&self, host: &str) -> bool {
+        self.external_hosts.iter().any(|h| h == host)
     }
 
     pub fn check_url(&self, target: &Url) -> Result<(), PolicyError> {
@@ -82,6 +100,80 @@ impl ScanConfig {
         }
         Ok(())
     }
+}
+
+/// Back-ends externos por auditoria.
+pub const MAX_EXTERNAL_HOSTS: usize = 4;
+
+/// Tipo de back-end externo que pode ser testado com consentimento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalKind {
+    /// Projeto Supabase (`<ref>.supabase.co`): REST, Storage e Auth.
+    Supabase,
+    /// Firebase Realtime Database.
+    FirebaseDatabase,
+    /// Bucket do Firebase Storage (lido via `firebasestorage.googleapis.com`).
+    FirebaseStorage,
+}
+
+/// Classifica um host externo aceito; `None` para qualquer outro (inclusive com porta ou caminho).
+pub fn external_kind(host: &str) -> Option<ExternalKind> {
+    if host.is_empty()
+        || host.len() > 253
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return None;
+    }
+    let label =
+        |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-');
+    let prefix = |suffix: &str, max_labels: usize| {
+        host.strip_suffix(suffix).filter(|rest| {
+            let labels: Vec<&str> = rest.split('.').collect();
+            labels.len() <= max_labels && labels.iter().all(|l| label(l))
+        })
+    };
+    if prefix(".supabase.co", 1).is_some() {
+        Some(ExternalKind::Supabase)
+    } else if prefix(".firebaseio.com", 1).is_some() || prefix(".firebasedatabase.app", 2).is_some()
+    {
+        Some(ExternalKind::FirebaseDatabase)
+    } else if prefix(".appspot.com", 1).is_some() || prefix(".firebasestorage.app", 1).is_some() {
+        Some(ExternalKind::FirebaseStorage)
+    } else {
+        None
+    }
+}
+
+/// Por que um alvo não cabe no escopo autorizado de um projeto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectScopeError {
+    /// Origem (esquema, host, porta) diferente da cadastrada.
+    Origin,
+    /// O prefixo pedido amplia o caminho cadastrado no projeto.
+    Widened,
+}
+
+/// Regra única (desktop, Lab e CLI): o alvo tem a mesma origem do projeto e o prefixo
+/// pedido fica igual ou abaixo do caminho cadastrado.
+pub fn check_project_scope(
+    project: &Url,
+    target: &Url,
+    path_prefix: &str,
+) -> Result<(), ProjectScopeError> {
+    if project.origin() != target.origin() {
+        return Err(ProjectScopeError::Origin);
+    }
+    let registered = project.path().trim_end_matches('/');
+    let requested = path_prefix.trim_end_matches('/');
+    if !registered.is_empty()
+        && requested != registered
+        && !requested.starts_with(&format!("{registered}/"))
+    {
+        return Err(ProjectScopeError::Widened);
+    }
+    Ok(())
 }
 
 pub fn literal_ip(url: &Url) -> Option<IpAddr> {
@@ -108,6 +200,7 @@ mod tests {
             timeout_seconds: 5,
             discovery: false,
             active_checks: false,
+            external_hosts: vec![],
         }
     }
     #[test]
@@ -172,5 +265,73 @@ mod tests {
         assert!(c.validate().is_err());
         assert!(parse_target("https://user:pass@example.com").is_err());
         assert!(parse_target("file:///etc/passwd").is_err());
+    }
+    #[test]
+    fn project_scope_never_widens_the_registered_path() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let root = u("https://example.com/");
+        let app = u("https://example.com/app");
+        let target = u("https://example.com/app/login");
+        assert_eq!(check_project_scope(&root, &target, "/"), Ok(()));
+        assert_eq!(check_project_scope(&app, &target, "/app"), Ok(()));
+        assert_eq!(check_project_scope(&app, &target, "/app/login"), Ok(()));
+        assert_eq!(
+            check_project_scope(&app, &target, "/"),
+            Err(ProjectScopeError::Widened)
+        );
+        assert_eq!(
+            check_project_scope(&app, &target, "/application"),
+            Err(ProjectScopeError::Widened)
+        );
+        assert_eq!(
+            check_project_scope(&u("https://other.com/"), &target, "/"),
+            Err(ProjectScopeError::Origin)
+        );
+    }
+    #[test]
+    fn budget_cap_is_250() {
+        let mut c = config();
+        c.max_requests = MAX_REQUESTS;
+        assert!(c.validate().is_ok());
+        c.max_requests = MAX_REQUESTS + 1;
+        assert!(c.validate().is_err());
+        c.max_requests = 0;
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn only_known_backends_can_be_authorized() {
+        use super::{external_kind, ExternalKind::*};
+        assert_eq!(
+            external_kind("abcdefghijklmnopqrst.supabase.co"),
+            Some(Supabase)
+        );
+        assert_eq!(
+            external_kind("app-default-rtdb.firebaseio.com"),
+            Some(FirebaseDatabase)
+        );
+        assert_eq!(
+            external_kind("app-default-rtdb.europe-west1.firebasedatabase.app"),
+            Some(FirebaseDatabase)
+        );
+        assert_eq!(external_kind("app.appspot.com"), Some(FirebaseStorage));
+        assert_eq!(
+            external_kind("app.firebasestorage.app"),
+            Some(FirebaseStorage)
+        );
+        for bad in [
+            "supabase.co",
+            ".supabase.co",
+            "a.b.supabase.co",
+            "evil.com",
+            "x.supabase.co.evil.com",
+            "X.supabase.co",
+            "x.supabase.co:443",
+            "x.supabase.co/rest",
+            "firebasestorage.googleapis.com",
+            "-x.firebaseio.com",
+        ] {
+            assert_eq!(external_kind(bad), None, "{bad}");
+        }
     }
 }

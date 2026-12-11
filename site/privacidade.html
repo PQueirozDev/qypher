@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Política de privacidade · Qypher</title>
+    <meta name="description" content="Como o Qypher trata dados: roda no seu computador, sem conta, telemetria ou inteligência artificial." />
+    <link rel="canonical" href="https://qypher.pqueirozdev.com.br/privacidade" />
+    <meta name="theme-color" content="#131209" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" type="image/svg+xml" href="/assets/qypher-mark.svg" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <!--ICON-SPRITE-->
+    <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
+
+    <header class="nav" data-nav>
+      <div class="nav-bar">
+        <a class="nav-brand" href="/#topo" aria-label="Qypher, voltar ao início">
+          <img src="/assets/qypher-mark.svg" alt="" width="16" height="19" />
+          <span>qypher</span>
+        </a>
+        <nav class="nav-links" aria-label="Seções">
+          <a href="/#verificacoes">O que verifica</a>
+          <a href="/#como-funciona">Como instalar</a>
+          <a href="/privacidade" aria-current="page">Privacidade</a>
+          <a href="/#duvidas">Dúvidas</a>
+        </nav>
+        <div class="nav-actions">
+          <a
+            class="icon-button"
+            href="https://github.com/PQueirozDev/qypher"
+            aria-label="Código do Qypher no GitHub"
+          >
+            <svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+          </a>
+          <a class="button button-primary button-small" href="/#instalar">Instalar</a>
+          <button
+            class="menu-toggle"
+            type="button"
+            aria-expanded="false"
+            aria-controls="menu"
+            data-menu-toggle
+          >
+            <span class="sr-only" data-menu-label>Abrir o menu</span>
+            <span class="menu-lines" aria-hidden="true"><i></i><i></i></span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="menu" id="menu" data-menu hidden>
+      <nav aria-label="Menu">
+        <a href="/#verificacoes">O que verifica</a>
+        <a href="/#como-funciona">Como instalar</a>
+        <a href="/#privacidade">Privacidade</a>
+        <a href="/#duvidas">Dúvidas</a>
+        <a href="https://github.com/PQueirozDev/qypher">Código no GitHub</a>
+      </nav>
+      <a class="button button-primary" href="/#instalar">Instalar o Qypher</a>
+    </div>
+
+    <main id="conteudo" tabindex="-1">
+      <article class="container page">
+        <p class="eyebrow">Atualizada em 10 de dezembro de 2026</p>
+        <h1>Política de privacidade</h1>
+        <p class="lead">
+          O Qypher é um programa de terminal que roda no seu computador. Ele não tem conta,
+          servidor próprio, telemetria nem anúncios, e não envia ao desenvolvedor nada sobre você
+          ou sobre os sites que você audita.
+        </p>
+
+        <h2>O que o programa acessa</h2>
+        <ul>
+          <li>
+            O site que você manda auditar, dentro do escopo (domínio e caminho) e do teto de
+            requisições mostrados antes de começar.
+          </li>
+          <li>
+            Registros públicos de DNS do domínio auditado (SPF, DMARC, MX e os domínios dos
+            scripts externos), consultados pelo resolvedor configurado no seu sistema.
+          </li>
+          <li>
+            Supabase e Firebase do próprio projeto, só com leitura e só quando você autoriza aquele
+            endereço com <code>--permitir-host</code>.
+          </li>
+          <li>
+            O serviço OSV (api.osv.dev), só no comando <code>qypher source</code> com
+            <code>--allow-osv</code>: vão nomes e versões de pacotes, nunca código.
+          </li>
+        </ul>
+
+        <h2>O que fica no seu computador</h2>
+        <ul>
+          <li>
+            O histórico de auditorias, numa pasta só sua: <code>%APPDATA%\qypher\historico</code>
+            no Windows, <code>~/Library/Application Support/qypher/historico</code> no macOS e
+            <code>~/.local/share/qypher/historico</code> no Linux. Desligue com
+            <code>--sem-historico</code> e apague tudo com <code>/historico limpar</code>.
+          </li>
+          <li>
+            Os relatórios que você pedir (HTML, PDF, JSON ou SARIF), no lugar que você escolher.
+            Valores secretos saem mascarados, e amostras de conteúdo exposto nunca entram nos
+            relatórios.
+          </li>
+          <li>
+            O texto do <code>/prompt</code>, que vai só para a sua área de transferência. O Qypher
+            não se conecta a nenhuma inteligência artificial.
+          </li>
+        </ul>
+
+        <h2>Instalação e este site</h2>
+        <ul>
+          <li>
+            Os instaladores baixam o executável das versões oficiais no GitHub e conferem o
+            SHA-256 antes de instalar. O GitHub trata esse download conforme a política de
+            privacidade dele.
+          </li>
+          <li>
+            Este site é estático e hospedado na Vercel, que pode guardar registros técnicos de
+            acesso, como endereço IP e navegador, conforme a política dela. O site não usa cookies,
+            analytics nem rastreadores, e as fontes vêm dele mesmo.
+          </li>
+        </ul>
+
+        <h2>Compartilhamento e venda de dados</h2>
+        <p>
+          O Qypher não coleta, não vende e não compartilha dados de usuários, e não usa dados para
+          publicidade.
+        </p>
+
+        <h2>Uso responsável</h2>
+        <p>
+          Use o Qypher só em sites que você tem autorização para testar. Cada auditoria pede essa
+          confirmação, e as verificações foram pensadas para não derrubar nem alterar nada.
+        </p>
+
+        <h2>Contato</h2>
+        <p>
+          Dúvidas ou pedidos:
+          <a href="https://github.com/PQueirozDev/qypher/issues">abra uma issue no GitHub</a>.
+          Para relatar uma falha de segurança no próprio Qypher, siga o
+          <a href="https://github.com/PQueirozDev/qypher/blob/main/SECURITY.md">SECURITY.md</a>.
+        </p>
+
+        <div class="actions">
+          <a class="button button-secondary" href="/">
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow-left" /></svg>
+            Voltar ao site
+          </a>
+        </div>
+      </article>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <img src="/assets/qypher-mark.svg" alt="" width="16" height="19" />
+          <p>
+            <strong>qypher</strong><br />
+            Auditoria de segurança de sites pelo terminal.
+          </p>
+        </div>
+        <nav class="footer-links" aria-label="Rodapé">
+          <a href="https://github.com/PQueirozDev/qypher">GitHub</a>
+          <a href="https://github.com/PQueirozDev/qypher/releases">Versões</a>
+          <a href="https://github.com/PQueirozDev/qypher/blob/main/CHANGELOG.md">Novidades</a>
+          <a href="/privacidade">Privacidade</a>
+          <a href="https://github.com/PQueirozDev/qypher/blob/main/LICENSE">Licença Apache 2.0</a>
+          <a href="https://github.com/PQueirozDev/qypher/blob/main/SECURITY.md"
+            >Reportar uma falha</a
+          >
+        </nav>
+        <p class="footer-note">
+          Feito por <a href="https://pqueirozdev.com.br/">Pedro Queiroz</a>. Use só em sites que
+          você tem autorização para testar.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -1,6 +1,28 @@
 # Changelog
 
-## 0.1.7 — não lançada
+## Próxima versão
+
+- **O Qypher passa a ser só terminal.** O aplicativo desktop deixa de ser distribuído: as releases trazem apenas o CLI `qypher`. Quem usa o app continua na 0.1.7, que não recebe esta versão pela atualização automática; para seguir, instale o CLI.
+- **Instalação em uma linha:** `irm https://qypher.pqueirozdev.com.br/install.ps1 | iex` no Windows e `curl -fsSL https://qypher.pqueirozdev.com.br/install.sh | sh` no Linux e no macOS. Os instaladores baixam da última release, conferem o SHA-256, não pedem administrador e desinstalam com `-Uninstall`. Os arquivos têm nomes fixos (`qypher-windows-x64.exe`, `qypher-linux-x64`, `qypher-macos-universal`, cada um com `.sha256`), e o executável do Windows não depende mais do Visual C++ Redistributable.
+- **Qypher pelo terminal:** binário `qypher` com `scan` (rápida ou `--deep`, testes ativos, rede local, prefixo, orçamento) e `source` (gate pré-deploy), relatórios JSON, HTML, PDF e SARIF que nunca sobrescrevem arquivos, `--fail-on` para CI, Ctrl+C com relatório parcial.
+- **Sessão interativa:** `qypher` sem argumentos abre uma sessão no terminal com caixa de entrada, comandos `/` com sugestões enquanto você digita, logo em pixel art, cores da marca (creme e dourado), indicador animado com tempo decorrido e comandos sobre a última auditoria (`/achados`, `/detalhe`, `/relatorio`, `/abrir`). Novos comandos `view`, `diff` e `doctor`, ícones adaptados ao terminal e resumo agrupado por severidade com CWE/OWASP.
+- **Histórico e prompt de correção:** cada auditoria fica salva só no seu computador (`/historico`, `qypher history`), e a próxima do mesmo site mostra o que é novo e o que foi resolvido. `/prompt claude` (ou `codex`) copia um prompt com a correção para você colar onde quiser; o Qypher não se conecta a nenhuma IA.
+- **Feito para o PowerShell:** `qypher completion powershell` completa comandos e opções com Tab no 5.1 e no 7; JSON no stdout em ASCII para `ConvertFrom-Json` funcionar em qualquer página de código; cores no console do Windows e resumo que quebra na largura da janela. `scripts/install-cli.ps1` instala um executável compilado localmente.
+- **Site novo:** comando de instalação com botão de copiar e sistema detectado, demo do terminal com a saída real do CLI, política de privacidade do CLI e página 404. Sem fontes, scripts ou rastreadores de terceiros, com CSP restrita.
+- **SARIF também para a auditoria web**, com regras por detector, CWE/OWASP e severidade para o GitHub code scanning.
+- **Orçamento maior:** teto de 250 requisições, varredura profunda com 200. Respostas 429 respeitam `Retry-After` e reduzem o ritmo.
+- **Mais segredos reconhecidos:** catálogo único para site e código, com Supabase `service_role` e `sb_secret_`, Stripe restrita e webhooks, OpenAI, Anthropic, GitHub, GitLab, Slack, Discord, Telegram, SendGrid, Mailgun, Shopify, Google OAuth e service account, Azure, Hugging Face, DigitalOcean e variáveis `NEXT_PUBLIC_`/`VITE_` com nome de segredo. Exemplos de documentação e placeholders são ignorados.
+- **Bundle inteiro:** chunks carregados sob demanda, `modulepreload` e `.mjs` entram na busca (até 15 arquivos); source maps achados pelo comentário, pelo cabeçalho ou embutidos no bundle.
+- **Mais arquivos expostos:** variantes de `.env`, `appsettings.json`, `application.yml`, `terraform.tfstate`, service account, kubeconfig, backups com o nome do site, bancos SQLite, Swagger/OpenAPI, métricas, Actuator, Ignition, Horizon, usuários do WordPress e `xmlrpc.php`.
+- **Menos falso positivo em SPA:** resposta igual à de um caminho inexistente não vira achado.
+- **Riscos para quem visita o site:** scripts de CDNs comprometidos (polyfill.io, bootcdn, staticfile…), mineradores de criptomoeda, formulário de senha que envia para outro domínio e rastreadores carregados antes do consentimento (LGPD).
+- **Riscos para o dono do site:** SPF e DMARC ausentes ou frouxos (e-mails falsos em nome do domínio), scripts de domínios que não existem mais e, nos testes ativos, redirecionamento aberto. As consultas de DNS não tocam o servidor do site.
+- **Menos alarmes falsos:** SRI deixa de ser cobrado de serviços em que ele é impossível (Google Fonts, Stripe, Tag Manager, reCAPTCHA…); `Server: Vercel` sem versão não vira aviso; CORS `*` só é apontado quando a resposta cria sessão.
+- **Vazamento de informação:** erros SQL e rastros de pilha, `X-Debug-Token`, hosts internos em `Location`/`Via`, comentários HTML com senha ou host interno; introspecção GraphQL nos testes ativos.
+- **Supabase e Firebase:** o projeto usado pelo site é detectado; com autorização por host (`--allow-host`), o Qypher testa só com leitura se tabelas, buckets, cadastro, Realtime Database e Storage estão abertos, sem guardar dados.
+- **Código que vai para o navegador:** `qypher source` varre `dist/`, `build/`, `out/` e `.next/static/` com as regras de segredo.
+
+## 0.1.7
 
 - **Análises que terminavam em falha agora concluem.** Um redirecionamento que não pode ser seguido (tela de login com `?next=`, outro site, fora do caminho) encerra com cobertura parcial e o motivo, e a busca por arquivos expostos ainda roda no site autorizado. Certificado inválido vira achado Alto com o motivo (expirado, autoassinado, nome errado).
 - **Varredura profunda completa:** 100 requisições em todos os pontos de entrada, com orçamento reservado para segredos em bundles JS, source maps, robots/sitemap/security.txt e testes ativos.

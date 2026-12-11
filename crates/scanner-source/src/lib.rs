@@ -3,6 +3,7 @@ pub mod antivirus;
 pub mod cloud;
 pub mod dependencies;
 pub mod engine;
+pub mod headless;
 pub mod model;
 pub mod predeploy;
 pub mod report;

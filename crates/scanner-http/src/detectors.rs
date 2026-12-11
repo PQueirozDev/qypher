@@ -220,7 +220,9 @@ pub fn registry() -> Vec<Box<dyn Detector>> {
         Box::new(NativeDetector {
             id: "cors.policy",
             run: |o| {
-                (o.headers.get("access-control-allow-origin").is_some_and(|v|v == "wildcard")).then(|| Finding::new("cors.policy",o,"CORS permite origem universal",Severity::Info,
+                // Página pública sem cookies com `*` é o padrão de CDNs e sites estáticos: só
+                // vale avisar quando a resposta cria sessão (há o que proteger).
+                (o.headers.get("access-control-allow-origin").is_some_and(|v|v == "wildcard") && !o.cookies.is_empty()).then(|| Finding::new("cors.policy",o,"CORS permite origem universal",Severity::Info,
             "Access-Control-Allow-Origin: * foi observado; não foram enviados Origin nem credenciais.",
             "Pode ser intencional para recursos públicos. Esta resposta não prova leitura autenticada ou reflexão de origem.",
             "Use uma allowlist de origens para dados restritos, Vary: Origin quando dinâmico e evite combinar origem universal com credenciais.",ASVS_REF))
@@ -234,6 +236,9 @@ pub fn registry() -> Vec<Box<dyn Detector>> {
                     "x-powered-by",
                     "x-aspnet-version",
                     "x-aspnetmvc-version",
+                    "x-generator",
+                    "x-runtime",
+                    "x-backend-server",
                 ]
                 .into_iter()
                 .filter(|n| o.headers.contains_key(*n))
@@ -246,6 +251,10 @@ pub fn registry() -> Vec<Box<dyn Detector>> {
                     .flat_map(|n| software::summary_tokens(&o.headers[*n]))
                     .map(|(product, version)| format!("{product}/{version}"))
                     .collect();
+                // `Server: Vercel`, `cloudflare`, `nginx` sem versão não ajudam um atacante.
+                if versions.is_empty() && present == ["server"] {
+                    return None;
+                }
                 let (severity, evidence) = if versions.is_empty() {
                     (
                         Severity::Info,
@@ -266,6 +275,32 @@ pub fn registry() -> Vec<Box<dyn Detector>> {
                 Some(Finding::new("headers.disclosure",o,"Identificação técnica nos cabeçalhos",severity,&evidence,
                     "Informar produto e versão facilita procurar falhas públicas específicas. A presença sozinha não comprova vulnerabilidade.",
                     "Remova ou generalize esses cabeçalhos no servidor/reverse proxy (Apache: ServerTokens Prod; nginx: server_tokens off; PHP: expose_php = Off).",HEADERS_REF))
+            },
+        }),
+        Box::new(NativeDetector {
+            id: "headers.debug-token",
+            run: |o| {
+                (o.headers.contains_key("x-debug-token") || o.headers.contains_key("x-debug-token-link")).then(|| {
+                    let mut f = Finding::new("headers.debug-token",o,"Profiler de depuração ativo em produção",Severity::Medium,
+                        "A resposta traz X-Debug-Token/X-Debug-Token-Link (Symfony Profiler). O valor não foi guardado nem acessado.",
+                        "O profiler registra cada pedido com cabeçalhos, sessão, variáveis de ambiente e consultas ao banco; o link do token costuma abrir esses detalhes para qualquer visitante.",
+                        "Desligue o modo de depuração e o WebProfilerBundle em produção (APP_ENV=prod, APP_DEBUG=0).",HEADERS_REF);
+                    f.confidence = "confirmed".into();
+                    f
+                })
+            },
+        }),
+        Box::new(NativeDetector {
+            id: "headers.internal-host",
+            run: |o| {
+                let leaking: Vec<&str> = ["location", "via", "x-backend-server"]
+                    .into_iter()
+                    .filter(|n| o.headers.get(*n).is_some_and(|v| v == "internal"))
+                    .collect();
+                (!leaking.is_empty()).then(|| Finding::new("headers.internal-host",o,"Cabeçalho revela endereço da rede interna",Severity::Low,
+                    &format!("Cabeçalho(s) {} citam host ou IP interno (valor não guardado).", leaking.join(", ")),
+                    "Nomes e IPs internos revelam a topologia da rede e servem de alvo em ataques de SSRF ou pivotamento.",
+                    "Configure o proxy reverso para reescrever Location e remover Via/X-Backend-Server nas respostas públicas (nginx: proxy_redirect, proxy_hide_header).",HEADERS_REF))
             },
         }),
         Box::new(NativeDetector {

@@ -12,6 +12,308 @@ const A06_REF: &str =
 const SECRETS_REF: &str =
     "OWASP Secrets Management Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html";
 
+/// Hosts que servem um arquivo diferente a cada visita (ou proíbem SRI): `integrity`
+/// quebraria o site, então cobrar SRI deles seria um falso alarme.
+const SRI_IMPOSSIBLE: [&str; 39] = [
+    "consent.cookiebot.com",
+    "cdn.cookielaw.org",
+    "cdn-cookieyes.com",
+    "app.usercentrics.eu",
+    "web.cmp.usercentrics.eu",
+    "fonts.googleapis.com",
+    "use.typekit.net",
+    "p.typekit.net",
+    "js.stripe.com",
+    "m.stripe.network",
+    "www.googletagmanager.com",
+    "googletagmanager.com",
+    "www.google-analytics.com",
+    "ssl.google-analytics.com",
+    "maps.googleapis.com",
+    "apis.google.com",
+    "accounts.google.com",
+    "www.google.com",
+    "www.gstatic.com",
+    "www.recaptcha.net",
+    "connect.facebook.net",
+    "static.hotjar.com",
+    "script.hotjar.com",
+    "www.clarity.ms",
+    "challenges.cloudflare.com",
+    "static.cloudflareinsights.com",
+    "js.hcaptcha.com",
+    "sdk.mercadopago.com",
+    "va.vercel-scripts.com",
+    "cdn.vercel-insights.com",
+    "js.hs-scripts.com",
+    "widget.intercom.io",
+    "js.intercomcdn.com",
+    "embed.tawk.to",
+    "client.crisp.chat",
+    "snap.licdn.com",
+    "analytics.tiktok.com",
+    "www.youtube.com",
+    "player.vimeo.com",
+];
+
+/// CDNs públicos que foram comprados ou invadidos e passaram a distribuir código malicioso.
+const COMPROMISED_CDNS: [(&str, &str); 7] = [
+    ("polyfill.io", "comprado em 2024 e usado para injetar redirecionamentos maliciosos em mais de 100 mil sites"),
+    ("polyfill.com", "do mesmo grupo do polyfill.io, que distribuiu código malicioso em 2024"),
+    ("polyfillcache.com", "do mesmo grupo do polyfill.io, que distribuiu código malicioso em 2024"),
+    ("bootcss.com", "do mesmo grupo do polyfill.io, apontado em 2024 por servir scripts maliciosos"),
+    ("bootcdn.net", "do mesmo grupo do polyfill.io, apontado em 2024 por servir scripts maliciosos"),
+    ("staticfile.org", "do mesmo grupo do polyfill.io, apontado em 2024 por servir scripts maliciosos"),
+    ("staticfile.net", "do mesmo grupo do polyfill.io, apontado em 2024 por servir scripts maliciosos"),
+];
+
+/// Mineradores de criptomoeda que rodam no navegador do visitante.
+const MINERS: [&str; 10] = [
+    "coinhive",
+    "coin-hive.com",
+    "authedmine",
+    "cryptoloot",
+    "crypto-loot",
+    "webminepool",
+    "coinimp",
+    "minero.cc",
+    "cryptonight",
+    "webmine.cz",
+];
+
+/// (assinatura no HTML, nome do rastreador)
+/// O contêiner do Tag Manager (`gtm.js`) fica de fora: ele costuma carregar o próprio banner
+/// de consentimento, e pelo HTML não dá para saber o que roda antes do aceite.
+const TRACKERS: [(&str, &str); 10] = [
+    ("googletagmanager.com/gtag/js", "Google Analytics (gtag.js)"),
+    ("google-analytics.com", "Google Analytics"),
+    ("connect.facebook.net", "Meta Pixel"),
+    ("static.hotjar.com", "Hotjar"),
+    ("clarity.ms", "Microsoft Clarity"),
+    ("analytics.tiktok.com", "TikTok Pixel"),
+    ("snap.licdn.com", "LinkedIn Insight"),
+    ("static.ads-twitter.com", "X/Twitter Pixel"),
+    ("s.pinimg.com/ct", "Pinterest Tag"),
+    ("mc.yandex.ru", "Yandex Metrica"),
+];
+
+/// Gerenciadores de consentimento conhecidos (ou o Consent Mode do Google configurado).
+const CONSENT: [&str; 20] = [
+    "fbq('consent'",
+    "fbq(\"consent\"",
+    "cookiebot",
+    "onetrust",
+    "cookielaw.org",
+    "cookieyes",
+    "usercentrics",
+    "iubenda",
+    "complianz",
+    "didomi",
+    "cmp.quantcast",
+    "termly.io",
+    "cookie-script.com",
+    "osano.com",
+    "goadopt.io",
+    "cookiefirst",
+    "gtag('consent'",
+    "gtag(\"consent\"",
+    "['consent'",
+    "[\"consent\"",
+];
+
+/// Plataformas em que cada subdomínio é de um dono diferente (estão na parte privada da Public
+/// Suffix List): `meu-site.vercel.app` é o "domínio" do cliente, e `vercel.app` não é dele.
+const SHARED_HOSTING: [&str; 36] = [
+    "vercel.app",
+    "netlify.app",
+    "github.io",
+    "gitlab.io",
+    "pages.dev",
+    "workers.dev",
+    "web.app",
+    "firebaseapp.com",
+    "herokuapp.com",
+    "onrender.com",
+    "fly.dev",
+    "up.railway.app",
+    "railway.app",
+    "azurewebsites.net",
+    "azurestaticapps.net",
+    "cloudfront.net",
+    "amazonaws.com",
+    "appspot.com",
+    "wixsite.com",
+    "blogspot.com",
+    "wordpress.com",
+    "myshopify.com",
+    "squarespace.com",
+    "webflow.io",
+    "framer.app",
+    "framer.website",
+    "glitch.me",
+    "replit.app",
+    "repl.co",
+    "surge.sh",
+    "deno.dev",
+    "ngrok-free.app",
+    "trycloudflare.com",
+    "lovable.app",
+    "notion.site",
+    "carrd.co",
+];
+
+fn host_is(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+/// O host fica numa plataforma de hospedagem compartilhada (o DNS do sufixo não é do cliente).
+pub fn shared_hosting(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    SHARED_HOSTING.iter().any(|suffix| host_is(&host, suffix))
+}
+
+/// Domínio registrável aproximado (`loja.exemplo.com.br` → `exemplo.com.br`), sem a lista
+/// pública de sufixos inteira: cobre `.com`, `.com.br`, `.co.uk`, as plataformas de hospedagem
+/// compartilhada (`meu-site.vercel.app`) e afins.
+pub fn registrable(host: &str) -> String {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if let Some(suffix) = SHARED_HOSTING
+        .iter()
+        .filter(|s| host.ends_with(&format!(".{s}")))
+        .max_by_key(|s| s.len())
+    {
+        let owner = host[..host.len() - suffix.len() - 1]
+            .rsplit('.')
+            .next()
+            .unwrap_or_default();
+        return format!("{owner}.{suffix}");
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let n = labels.len();
+    if n <= 2 {
+        return labels.join(".");
+    }
+    let (tld, second) = (labels[n - 1], labels[n - 2]);
+    let generic = matches!(second, "com" | "net" | "org" | "gov" | "edu" | "co" | "ac");
+    // Categorias do Registro.br (`.app.br`, `.blog.br`, `.dev.br`…).
+    let brazilian = tld == "br"
+        && matches!(
+            second,
+            "art" | "blog" | "app" | "dev" | "eco" | "ind" | "inf" | "srv" | "tec" | "tv" | "adv"
+        );
+    let take = if tld.len() == 2 && (generic || brazilian) {
+        3
+    } else {
+        2
+    };
+    labels[n.saturating_sub(take)..].join(".")
+}
+
+/// Código de cada `<script>…</script>` executável (em minúsculas), para assinaturas no código
+/// inline. Blocos de dados (`application/ld+json`, templates) ficam de fora: costumam conter o
+/// texto de artigos, e um artigo sobre mineradores não é um minerador.
+fn script_blocks(lower: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let mut rest = lower;
+    while let Some(start) = rest.find("<script") {
+        let after = &rest[start..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        let open = &after[..open_end];
+        let body = &after[open_end + 1..];
+        let end = body.find("</script").unwrap_or(body.len());
+        let data = attr(open, "type").is_some_and(|t| {
+            let t = t.to_ascii_lowercase();
+            t.contains("json")
+                || t.contains("template")
+                || t.contains("text/html")
+                || t == "text/plain"
+        });
+        if !data {
+            out.push(&body[..end]);
+        }
+        rest = &body[end..];
+    }
+    out
+}
+
+/// Hosts externos de onde a página carrega scripts (para conferir no DNS se ainda existem).
+pub fn external_script_hosts(body: &str, page: &Url) -> Vec<String> {
+    let lower = body.to_ascii_lowercase();
+    let mut hosts = BTreeSet::new();
+    for tag in tags(body, &lower, "script") {
+        let Some(src) = attr(tag, "src") else {
+            continue;
+        };
+        let Ok(url) = page.join(src.trim()) else {
+            continue;
+        };
+        if matches!(url.scheme(), "http" | "https") && url.host_str() != page.host_str() {
+            if let Some(url::Host::Domain(host)) = url.host() {
+                hosts.insert(host.to_ascii_lowercase());
+            }
+        }
+    }
+    hosts.into_iter().take(12).collect()
+}
+
+/// Parâmetros que costumam levar a um redirecionamento (`?next=`, `?redirect=`…).
+const REDIRECT_PARAMS: [&str; 18] = [
+    "next",
+    "next_url",
+    "redirecturl",
+    "return_url",
+    "returnpath",
+    "url",
+    "redirect",
+    "redirect_url",
+    "redirect_uri",
+    "redirect_to",
+    "return",
+    "returnto",
+    "return_to",
+    "returnurl",
+    "continue",
+    "dest",
+    "destination",
+    "goto",
+];
+
+/// Links da própria origem com parâmetro de redirecionamento, para o teste ativo de
+/// redirecionamento aberto. No máximo 3, sem repetir o mesmo caminho e parâmetro.
+pub fn redirect_candidates(body: &str, page: &Url) -> Vec<(Url, String)> {
+    let lower = body.to_ascii_lowercase();
+    let mut seen = BTreeSet::new();
+    let mut out = vec![];
+    for tag in tags(body, &lower, "a")
+        .into_iter()
+        .chain(tags(body, &lower, "form"))
+    {
+        let raw = attr(tag, "href").or_else(|| attr(tag, "action"));
+        let Some(raw) = raw else { continue };
+        let Ok(url) = page.join(raw.trim()) else {
+            continue;
+        };
+        if url.origin() != page.origin() {
+            continue;
+        }
+        for (key, _) in url.query_pairs() {
+            let key = key.to_ascii_lowercase();
+            if REDIRECT_PARAMS.contains(&key.as_str())
+                && seen.insert((url.path().to_string(), key.clone()))
+            {
+                out.push((url.clone(), key));
+            }
+        }
+        if out.len() >= 3 {
+            break;
+        }
+    }
+    out.truncate(3);
+    out
+}
+
 /// Valor de um atributo dentro do texto de uma tag (`<script src="…">`).
 pub fn attr(tag: &str, name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
@@ -124,81 +426,13 @@ pub fn outdated_library(src: &str) -> Option<(&'static str, String, &'static str
     None
 }
 
-fn run_of(body: &str, start: usize, ok: fn(u8) -> bool) -> usize {
-    body.as_bytes()[start..]
-        .iter()
-        .take_while(|b| ok(**b))
-        .count()
-}
-
-type SecretRule = (&'static str, &'static str, usize, fn(u8) -> bool, Severity);
-
 /// Tipos de segredo encontrados no corpo. Nunca retorna o valor; só o tipo e um prefixo curto.
+/// O catálogo é o mesmo da análise de código (`scanner_core::secrets`).
 pub fn secrets(body: &str) -> Vec<(&'static str, String, Severity)> {
-    let alnum: fn(u8) -> bool = |b| b.is_ascii_alphanumeric();
-    let upper: fn(u8) -> bool = |b| b.is_ascii_uppercase() || b.is_ascii_digit();
-    let token: fn(u8) -> bool = |b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
-    let rules: [SecretRule; 11] = [
-        ("AKIA", "chave de acesso AWS", 16, upper, Severity::High),
-        ("ASIA", "chave temporária AWS", 16, upper, Severity::High),
-        (
-            "sk_live_",
-            "chave secreta Stripe",
-            20,
-            alnum,
-            Severity::High,
-        ),
-        ("ghp_", "token pessoal do GitHub", 36, alnum, Severity::High),
-        ("gho_", "token OAuth do GitHub", 36, alnum, Severity::High),
-        (
-            "ghs_",
-            "token de servidor do GitHub",
-            36,
-            alnum,
-            Severity::High,
-        ),
-        (
-            "github_pat_",
-            "token granular do GitHub",
-            40,
-            token,
-            Severity::High,
-        ),
-        (
-            "glpat-",
-            "token de acesso GitLab",
-            20,
-            token,
-            Severity::High,
-        ),
-        ("xoxb-", "token de bot do Slack", 20, token, Severity::High),
-        (
-            "xoxp-",
-            "token de usuário do Slack",
-            20,
-            token,
-            Severity::High,
-        ),
-        ("npm_", "token de automação npm", 36, token, Severity::High),
-    ];
-    let mut found = vec![];
-    for (prefix, label, min, ok, severity) in rules {
-        let mut from = 0;
-        while let Some(pos) = body[from..].find(prefix) {
-            let start = from + pos;
-            let boundary = start == 0 || !body.as_bytes()[start - 1].is_ascii_alphanumeric();
-            let len = run_of(body, start + prefix.len(), ok);
-            if boundary && len >= min {
-                found.push((
-                    label,
-                    format!("{prefix}…({} caracteres)", prefix.len() + len),
-                    severity.clone(),
-                ));
-                break;
-            }
-            from = start + prefix.len();
-        }
-    }
+    let mut found: Vec<(&'static str, String, Severity)> = scanner_core::secrets::scan_text(body)
+        .into_iter()
+        .map(|m| (m.label, m.masked, m.severity))
+        .collect();
     // Exige material base64 depois do cabeçalho: bibliotecas de criptografia empacotadas
     // (jsencrypt, node-forge) trazem só o cabeçalho e geravam achado Alto falso.
     if scanner_core::private_key_material(body) {
@@ -216,6 +450,22 @@ pub fn secrets(body: &str) -> Vec<(&'static str, String, Severity)> {
         ));
     }
     found
+}
+
+/// Maior severidade entre os segredos encontrados (Alta > Média > Baixa).
+pub fn worst(found: &[(&'static str, String, Severity)]) -> Severity {
+    let rank = |s: &Severity| match s {
+        Severity::High => 3,
+        Severity::Medium => 2,
+        Severity::Low => 1,
+        _ => 0,
+    };
+    found
+        .iter()
+        .map(|(_, _, s)| s)
+        .max_by_key(|s| rank(s))
+        .cloned()
+        .unwrap_or(Severity::Low)
 }
 
 /// Esquemas de bancos/serviços cuja string de conexão com senha embutida é
@@ -334,28 +584,180 @@ fn is_plausible_password(pass: &str) -> bool {
     !PLACEHOLDERS.iter().any(|&ph| lower == ph)
 }
 
-/// Scripts servidos pela própria origem (no máximo 3), para verificar source maps.
+fn script_path(url: &Url) -> bool {
+    let path = url.path().to_ascii_lowercase();
+    path.ends_with(".js") || path.ends_with(".mjs")
+}
+
+/// Scripts servidos pela própria origem: `<script src>`, `<link rel=modulepreload>` e
+/// `<link rel=preload as=script>`. Ponto de partida da leitura de bundles e source maps.
 pub fn same_origin_scripts(body: &str, page: &Url) -> Vec<Url> {
     let lower = body.to_ascii_lowercase();
     let mut out: Vec<Url> = vec![];
-    for tag in tags(body, &lower, "script") {
-        let Some(src) = attr(tag, "src") else {
-            continue;
-        };
-        let Ok(resolved) = page.join(src.trim()) else {
-            continue;
+    let push = |raw: &str, out: &mut Vec<Url>| {
+        let Ok(resolved) = page.join(raw.trim()) else {
+            return;
         };
         if resolved.origin() == page.origin()
-            && resolved.path().to_ascii_lowercase().ends_with(".js")
+            && script_path(&resolved)
             && !out.iter().any(|u| u.path() == resolved.path())
+            && out.len() < crate::probes::MAX_BUNDLES
         {
             out.push(resolved);
         }
-        if out.len() >= 3 {
-            break;
+    };
+    for tag in tags(body, &lower, "script") {
+        if let Some(src) = attr(tag, "src") {
+            push(&src, &mut out);
+        }
+    }
+    for tag in tags(body, &lower, "link") {
+        let rel = attr(tag, "rel").unwrap_or_default().to_ascii_lowercase();
+        let as_script = attr(tag, "as").is_some_and(|v| v.eq_ignore_ascii_case("script"));
+        if rel.split_whitespace().any(|r| r == "modulepreload")
+            || (rel.split_whitespace().any(|r| r == "preload") && as_script)
+        {
+            if let Some(href) = attr(tag, "href") {
+                push(&href, &mut out);
+            }
         }
     }
     out
+}
+
+/// Valor do último `sourceMappingURL=` do bundle (`//# …`, `//@ …` ou `/*# … */`).
+pub fn source_mapping_url(body: &str) -> Option<&str> {
+    let at = body.rfind("sourceMappingURL=")?;
+    let before = body[..at].trim_end_matches(['#', '@', ' ']);
+    if !(before.ends_with("//") || before.ends_with("/*")) {
+        return None;
+    }
+    let value = &body[at + "sourceMappingURL=".len()..];
+    let end = value
+        .find(|c: char| c.is_whitespace() || c == '*' || c == '"' || c == '\'')
+        .unwrap_or(value.len());
+    let value = &value[..end];
+    (!value.is_empty() && value.len() <= 4 * 1024 * 1024).then_some(value)
+}
+
+/// Chunks JavaScript citados como string dentro de um bundle (imports dinâmicos, listas de
+/// pré-carregamento do Vite, manifestos do Next.js), resolvidos e restritos à mesma origem.
+pub fn chunk_references(body: &str, script: &Url, page: &Url) -> Vec<Url> {
+    let bytes = body.as_bytes();
+    let mut out: Vec<Url> = vec![];
+    let mut from = 0;
+    while out.len() < 64 {
+        let Some(pos) = body[from..].find("js") else {
+            break;
+        };
+        let at = from + pos;
+        let end = at + 2;
+        from = end;
+        // `.js` ou `.mjs` seguido da aspa de fechamento.
+        let extension = at >= 1
+            && (bytes[at - 1] == b'.'
+                || (at >= 2 && bytes[at - 1] == b'm' && bytes[at - 2] == b'.'));
+        let Some(&quote) = bytes.get(end) else {
+            break;
+        };
+        if !extension || !matches!(quote, b'"' | b'\'' | b'`') {
+            continue;
+        }
+        // Volta até a aspa de abertura (no máximo 300 bytes, sem espaços).
+        let window = end.saturating_sub(300);
+        let Some(open) = bytes[window..end].iter().rposition(|b| *b == quote) else {
+            continue;
+        };
+        let literal = &body[window + open + 1..end];
+        if literal.len() < 4
+            || !literal
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/._-~@:+".contains(&b))
+        {
+            continue;
+        }
+        let resolved = if literal.starts_with("http://") || literal.starts_with("https://") {
+            Url::parse(literal).ok()
+        } else if literal.starts_with("//") {
+            None
+        } else if literal.starts_with('/') {
+            page.join(literal).ok()
+        } else if literal.starts_with("./") || literal.starts_with("../") {
+            script.join(literal).ok()
+        } else if literal.starts_with("static/") && literal.contains("/chunks/") {
+            // Next.js: caminhos relativos a /_next/.
+            page.join(&format!("/_next/{literal}")).ok()
+        } else if literal.starts_with("assets/") || literal.starts_with("_nuxt/") {
+            // Vite (`__vite__mapDeps`) e Nuxt: relativos à base do site.
+            page.join(&format!("/{literal}")).ok()
+        } else if !literal.contains('/') {
+            script.join(literal).ok()
+        } else {
+            None
+        };
+        if let Some(url) = resolved.filter(|u| u.origin() == page.origin() && script_path(u)) {
+            if !out.iter().any(|u| u.path() == url.path()) {
+                out.push(url);
+            }
+        }
+    }
+    out
+}
+
+/// Comentários HTML (`<!-- … -->`) que citam credenciais ou hosts internos. Devolve os tipos
+/// encontrados e quantos comentários; o texto dos comentários nunca é guardado.
+pub fn sensitive_comments(body: &str) -> (usize, Vec<&'static str>) {
+    const KINDS: [(&str, &[&str]); 4] = [
+        ("senha", &["password", "senha", "passwd", "pwd="]),
+        (
+            "chave ou token",
+            &[
+                "api_key", "apikey", "api-key", "secret", "token=", "bearer ",
+            ],
+        ),
+        (
+            "credencial",
+            &["credential", "credencial", "login:", "usuario:", "user:"],
+        ),
+        (
+            "host interno",
+            &["localhost:", ".internal", "192.168.", "staging."],
+        ),
+    ];
+    let lower = body.to_ascii_lowercase();
+    let mut count = 0;
+    let mut kinds: Vec<&'static str> = vec![];
+    let mut from = 0;
+    let mut scanned = 0;
+    while let Some(start) = lower[from..].find("<!--") {
+        let open = from + start + 4;
+        let Some(len) = lower[open..].find("-->") else {
+            break;
+        };
+        let comment = &lower[open..open + len];
+        from = open + len + 3;
+        scanned += 1;
+        if scanned > 500 {
+            break;
+        }
+        // Comentários condicionais do IE e marcadores de frameworks não contam.
+        if comment.trim_start().starts_with("[if") || comment.len() > 4096 {
+            continue;
+        }
+        let mut hit = false;
+        for (kind, words) in KINDS {
+            if words.iter().any(|w| comment.contains(w)) {
+                hit = true;
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+        }
+        if hit {
+            count += 1;
+        }
+    }
+    (count, kinds)
 }
 
 /// Endereços IPv4 de redes privadas (RFC 1918) citados no corpo, fora de blocos SVG.
@@ -506,7 +908,10 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             && matches!(resolved.scheme(), "http" | "https")
         {
             if let Some(host) = resolved.host_str() {
-                no_sri.insert(clean(host, 80));
+                let host = host.to_ascii_lowercase();
+                if !SRI_IMPOSSIBLE.contains(&host.as_str()) {
+                    no_sri.insert(clean(&host, 80));
+                }
             }
         }
         // As falhas catalogadas estão no JavaScript (ex.: tooltip do Bootstrap); o CSS da
@@ -540,6 +945,138 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             "Atualize para a versão estável mais recente da biblioteca e remova cópias antigas.",
             A06_REF,
         ));
+    }
+
+    // CDN comprometido: o código que roda no site é de quem controla esse domínio hoje.
+    let mut compromised = BTreeSet::new();
+    for (raw, _, _) in resources.iter().filter(|(_, _, script)| *script) {
+        if let Some(host) = page
+            .join(raw.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        {
+            if let Some((domain, why)) = COMPROMISED_CDNS.iter().find(|(d, _)| host_is(&host, d)) {
+                compromised.insert(format!("{domain} ({why})"));
+            }
+        }
+    }
+    if !compromised.is_empty() {
+        let mut f = finding(
+            "page.compromised-cdn",
+            "Script de CDN comprometido",
+            Severity::High,
+            &format!("A página carrega recursos de: {}.", compromised.iter().cloned().collect::<Vec<_>>().join("; ")),
+            "Quem controla esse domínio pode trocar o arquivo a qualquer momento e rodar código no navegador de cada visitante: roubar sessões, redirecionar para golpes ou injetar anúncios.",
+            "Remova a tag hoje. Para polyfills, use os da Cloudflare (cdnjs.cloudflare.com/polyfill) ou da Fastly, ou nenhum: navegadores atuais não precisam. Hospede bibliotecas no próprio site.",
+            "Sansec — polyfill.io supply chain attack — https://sansec.io/research/polyfill-supply-chain-attack",
+        );
+        f.classification = "vulnerability".into();
+        findings.push(f);
+    }
+
+    // Minerador de criptomoeda: em scripts externos ou no código inline.
+    let blocks = script_blocks(&lower);
+    let miners: BTreeSet<&str> = MINERS
+        .iter()
+        .copied()
+        .filter(|m| {
+            resources
+                .iter()
+                .any(|(raw, _, script)| *script && raw.to_ascii_lowercase().contains(m))
+                || blocks.iter().any(|b| b.contains(m))
+        })
+        .collect();
+    if !miners.is_empty() {
+        let mut f = finding(
+            "page.cryptominer",
+            "Minerador de criptomoeda na página",
+            Severity::High,
+            &format!("Assinaturas de minerador encontradas nos scripts: {}.", miners.into_iter().collect::<Vec<_>>().join(", ")),
+            "O navegador de cada visitante é usado para minerar sem permissão: o computador esquenta, a bateria acaba e o site costuma ser marcado como malicioso por antivírus e pelo Google.",
+            "Remova o script e descubra como ele entrou: plugin, tema ou dependência comprometida, ou acesso indevido ao servidor. Troque as senhas de quem publica no site.",
+            "OWASP Top 10 A08 Falhas de integridade — https://owasp.org/Top10/A08_2021-Software_and_Data_Integrity_Failures/",
+        );
+        f.classification = "vulnerability".into();
+        findings.push(f);
+    }
+
+    // Rastreadores carregados antes de qualquer consentimento (LGPD).
+    let trackers: BTreeSet<&str> = TRACKERS
+        .iter()
+        .filter(|(signature, _)| {
+            resources
+                .iter()
+                .any(|(raw, _, script)| *script && raw.to_ascii_lowercase().contains(signature))
+                || blocks.iter().any(|b| b.contains(signature))
+        })
+        .map(|(_, name)| *name)
+        .collect();
+    if !trackers.is_empty() && !CONSENT.iter().any(|c| lower.contains(c)) {
+        let mut f = finding(
+            "page.trackers-consent",
+            "Rastreadores carregam antes do consentimento",
+            Severity::Low,
+            &format!(
+                "O HTML inicial já carrega: {}. Nenhum gerenciador de consentimento conhecido foi encontrado.",
+                trackers.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+            "Pela LGPD, cookies de marketing e análise que identificam o visitante exigem consentimento. Carregar antes do aceite expõe o titular do site a reclamações e multas, e o visitante a rastreamento sem escolha.",
+            "Carregue os rastreadores só depois do aceite (gerenciador de consentimento ou o Consent Mode do Google com padrão 'denied'). Se o seu banner é próprio e já faz isso por JavaScript, pode ignorar.",
+            "ANPD — Guia orientativo sobre cookies — https://www.gov.br/anpd/pt-br/documentos-e-publicacoes/guia-orientativo-cookies-e-protecao-de-dados-pessoais.pdf",
+        );
+        f.confidence = "heuristic".into();
+        f.classification = "potential".into();
+        f.category = "Privacidade do visitante".into();
+        findings.push(f);
+    }
+
+    // Formulário de senha que envia para outro domínio.
+    let page_site = page.host_str().map(registrable).unwrap_or_default();
+    let mut elsewhere = BTreeSet::new();
+    let mut rest = lower.as_str();
+    while let Some(start) = rest.find("<form") {
+        let block = &rest[start..];
+        let end = block.find("</form").unwrap_or(block.len());
+        let form = &block[..end];
+        rest = &block[end..];
+        // `<formatted-text>` e outros elementos que só começam com "form" não contam.
+        if !block[5..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+        {
+            rest = &block[5..];
+            continue;
+        }
+        let open = &form[..form.find('>').unwrap_or(form.len())];
+        let has_password = tags(form, form, "input")
+            .iter()
+            .any(|t| attr(t, "type").is_some_and(|v| v.eq_ignore_ascii_case("password")));
+        let target = attr(open, "action").and_then(|a| page.join(a.trim()).ok());
+        if let (true, Some(target)) = (has_password, target) {
+            if let Some(host) = target.host_str() {
+                if matches!(target.scheme(), "http" | "https") && registrable(host) != page_site {
+                    elsewhere.insert(clean(host, 80));
+                }
+            }
+        }
+        if rest.is_empty() {
+            break;
+        }
+    }
+    if !elsewhere.is_empty() {
+        let mut f = finding(
+            "page.password-external",
+            "Formulário de senha envia para outro domínio",
+            Severity::Medium,
+            &format!("Campo de senha com action apontando para: {}.", elsewhere.iter().cloned().collect::<Vec<_>>().join(", ")),
+            "A senha digitada pelo visitante vai para um site diferente do seu. Pode ser um provedor de login legítimo, mas também é o sinal clássico de formulário alterado para roubar credenciais.",
+            "Confirme que o destino é seu ou do seu provedor de autenticação. Se não reconhecer, trate como invasão: restaure o arquivo e troque as senhas de quem publica no site.",
+            "OWASP Authentication Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html",
+        );
+        f.confidence = "heuristic".into();
+        f.classification = "potential".into();
+        findings.push(f);
     }
 
     if https {
@@ -609,11 +1146,7 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
 
     let leaked = secrets(body);
     if !leaked.is_empty() {
-        let severity = if leaked.iter().any(|(_, _, s)| *s == Severity::High) {
-            Severity::High
-        } else {
-            Severity::Low
-        };
+        let severity = worst(&leaked);
         let mut finding = finding(
             "page.inline-secret",
             "Possível credencial exposta no código da página",
@@ -627,6 +1160,25 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
         finding.classification = "potential".into();
         finding.detector_version = "1.0.1".into();
         findings.push(finding);
+    }
+
+    let (comments, kinds) = sensitive_comments(body);
+    if comments > 0 {
+        let mut f = finding(
+            "page.html-comment",
+            "Comentário HTML cita credencial ou host interno",
+            Severity::Low,
+            &format!(
+                "{comments} comentário(s) HTML no código da página mencionam: {}. O texto não foi guardado.",
+                kinds.join(", ")
+            ),
+            "Comentários vão para todo visitante. Anotações de desenvolvimento costumam trazer senhas de teste, tokens, endpoints e servidores internos.",
+            "Remova comentários de desenvolvimento do HTML publicado (a maioria dos bundlers e minificadores faz isso) e troque qualquer credencial que tenha aparecido neles.",
+            "OWASP WSTG-INFO-05 Revisar o conteúdo da página — https://owasp.org/www-project-web-security-testing-guide/",
+        );
+        f.confidence = "heuristic".into();
+        f.classification = "potential".into();
+        findings.push(f);
     }
 
     let unprotected_forms = forms_without_csrf(body, &lower);
@@ -727,14 +1279,16 @@ mod tests {
 
     #[test]
     fn secrets_are_reported_without_values() {
-        let html = "<script>const k='AKIAIOSFODNN7EXAMPLE';</script>";
+        let html = concat!("<script>const k='AK", "IAQWERTYUIOPASDFGH';</script>");
         let f = analyze(html, &page());
         let s = f
             .iter()
             .find(|f| f.detector_id == "page.inline-secret")
             .unwrap();
         assert_eq!(s.severity, Severity::High);
-        assert!(!s.evidence.contains("IOSFODNN7EXAMPLE"));
+        assert!(!s.evidence.contains("QWERTYUIOPASDFGH"));
+        // A chave de exemplo da documentação da AWS é placeholder, não vazamento.
+        assert!(secrets("const k='AKIAIOSFODNN7EXAMPLE';").is_empty());
     }
 
     #[test]
@@ -841,6 +1395,82 @@ mod tests {
     }
 
     #[test]
+    fn preloaded_modules_count_as_scripts() {
+        let html = r#"<link rel="modulepreload" href="/assets/vendor-abc.js"><link rel="preload" as="script" href="/assets/app.mjs">
+            <link rel="preload" as="style" href="/a.css"><link rel="stylesheet" href="/b.js"><script type="module" src="/assets/index-1.js"></script>"#;
+        let paths: Vec<_> = same_origin_scripts(html, &page())
+            .iter()
+            .map(|u| u.path().to_string())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/assets/index-1.js",
+                "/assets/vendor-abc.js",
+                "/assets/app.mjs"
+            ]
+        );
+    }
+
+    #[test]
+    fn chunks_are_followed_only_inside_the_origin() {
+        let script = Url::parse("https://app.example/assets/index-1.js").unwrap();
+        let base = page();
+        let bundle = r#"const m=()=>import("./Login-9f.js");__vite__mapDeps(["assets/Dash-1a.js","assets/x.css"]);
+            n.push(["static/chunks/pages/admin-77.js"]);a="https://cdn.other.com/lib.js";b="/_next/static/chunks/main-3.js";
+            c="https://app.example/abs.mjs";d='not a path.js';e="//cdn.x.com/y.js";f="../legacy.js""#;
+        let found: Vec<_> = chunk_references(bundle, &script, &base)
+            .iter()
+            .map(|u| u.path().to_string())
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                "/assets/Login-9f.js",
+                "/assets/Dash-1a.js",
+                "/_next/static/chunks/pages/admin-77.js",
+                "/_next/static/chunks/main-3.js",
+                "/abs.mjs",
+                "/legacy.js",
+            ]
+        );
+    }
+
+    #[test]
+    fn source_mapping_url_comment_forms() {
+        assert_eq!(
+            source_mapping_url("a();\n//# sourceMappingURL=app.js.map\n"),
+            Some("app.js.map")
+        );
+        assert_eq!(
+            source_mapping_url("a();/*# sourceMappingURL=/maps/app.map */"),
+            Some("/maps/app.map")
+        );
+        assert_eq!(
+            source_mapping_url("x='sourceMappingURL=fake.map'"),
+            None,
+            "string no código não é o comentário"
+        );
+        assert_eq!(source_mapping_url("a();"), None);
+    }
+
+    #[test]
+    fn sensitive_html_comments_are_counted_without_content() {
+        let html = "<html><!-- TODO: remover --><!-- admin password: hunter2 --><!--[if IE]><p>x</p><![endif]--><!-- api em http://api.internal:8080 --></html>";
+        assert_eq!(sensitive_comments(html), (2, vec!["senha", "host interno"]));
+        let f = analyze(html, &page());
+        let c = f
+            .iter()
+            .find(|f| f.detector_id == "page.html-comment")
+            .unwrap();
+        assert!(!c.evidence.contains("hunter2") && !c.evidence.contains("api.internal"));
+        assert_eq!(
+            sensitive_comments("<!-- build 2026 --><p>senha</p>"),
+            (0, vec![])
+        );
+    }
+
+    #[test]
     fn clean_page_has_no_findings() {
         assert!(analyze(
             "<html><script src=\"/app.js\"></script><p>AKIA curto</p></html>",
@@ -888,5 +1518,92 @@ mod tests {
             &page(),
         );
         assert!(mixed.iter().any(|f| f.detector_id == "page.mixed-content"));
+    }
+
+    fn ids(findings: &[Finding]) -> Vec<&str> {
+        findings.iter().map(|f| f.detector_id.as_str()).collect()
+    }
+
+    /// Assinatura de minerador montada em tempo de execução: o texto literal faria o
+    /// antivírus bloquear o arquivo-fonte e o binário de teste.
+    fn miner_src() -> String {
+        format!(
+            "https://www.{}.com/scripts/min.js",
+            ["coin", "imp"].concat()
+        )
+    }
+
+    #[test]
+    fn owner_and_visitor_risks_in_the_page_are_found() {
+        let html = format!(
+            r#"<html><head>
+            <script src="https://cdn.polyfill.io/v3/polyfill.min.js"></script>
+            <script src="https://www.googletagmanager.com/gtag/js?id=G-1"></script>
+            <script src="{}"></script>
+            </head><body>
+            <form action="https://login-seguro.example.net/entrar" method="post">
+              <input name="u"><input type="password" name="p"></form>
+            </body></html>"#,
+            miner_src()
+        );
+        let found = analyze(&html, &page());
+        let got = ids(&found);
+        for id in [
+            "page.compromised-cdn",
+            "page.cryptominer",
+            "page.trackers-consent",
+            "page.password-external",
+        ] {
+            assert!(got.contains(&id), "{id} ausente em {got:?}");
+        }
+        let cdn = found
+            .iter()
+            .find(|f| f.detector_id == "page.compromised-cdn")
+            .unwrap();
+        assert_eq!(cdn.severity, Severity::High);
+        assert!(cdn.cwe.starts_with("CWE-"), "classificado");
+    }
+
+    #[test]
+    fn legitimate_setups_do_not_raise_these_alarms() {
+        let html = r#"<html><head>
+            <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">
+            <script src="https://js.stripe.com/v3/"></script>
+            <script src="https://consent.cookiebot.com/uc.js"></script>
+            <script src="https://www.googletagmanager.com/gtag/js?id=G-1"></script>
+            </head><body>
+            <p>Artigo sobre mineradores de criptomoeda no navegador.</p>
+            <form action="https://auth.app.example/login" method="post"><input type="password" name="p"></form>
+            <form action="/entrar" method="post"><input type="password" name="p"></form>
+            </body></html>"#;
+        let page = Url::parse("https://www.app.example/").unwrap();
+        let got = analyze(html, &page);
+        let ids = ids(&got);
+        for id in [
+            "page.sri",
+            "page.cryptominer",
+            "page.trackers-consent",
+            "page.password-external",
+            "page.compromised-cdn",
+        ] {
+            assert!(!ids.contains(&id), "falso alarme {id}: {ids:?}");
+        }
+    }
+
+    #[test]
+    fn redirect_links_and_external_script_hosts_are_collected() {
+        let html = r#"<a href="/sair?next=/home">sair</a><a href="/sair?next=/outra">de novo</a>
+            <a href="https://outro.example/?url=x">fora</a><form action="/entrar?redirect=/painel"></form>
+            <script src="https://cdn.terceiro.example/a.js"></script><script src="/local.js"></script>"#;
+        let candidates = redirect_candidates(html, &page());
+        let found: Vec<(&str, &str)> = candidates
+            .iter()
+            .map(|(u, p)| (u.path(), p.as_str()))
+            .collect();
+        assert_eq!(found, vec![("/sair", "next"), ("/entrar", "redirect")]);
+        assert_eq!(
+            external_script_hosts(html, &page()),
+            vec!["cdn.terceiro.example".to_string()]
+        );
     }
 }

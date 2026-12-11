@@ -188,7 +188,7 @@ pub async fn probe_all(addr: SocketAddr, host: &str, timeout: Duration) -> TlsPr
 }
 
 /// Número de conexões abertas por [`probe_all`]; descontado do orçamento.
-pub const PROBE_CONNECTIONS: u8 = 3;
+pub const PROBE_CONNECTIONS: u16 = 3;
 
 #[cfg(test)]
 mod tests {

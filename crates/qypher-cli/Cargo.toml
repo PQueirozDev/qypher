@@ -1,0 +1,27 @@
+[package]
+name = "qypher-cli"
+description = "Qypher pelo terminal: auditoria web e gate de código com o mesmo motor do app desktop."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "qypher"
+path = "src/main.rs"
+
+[dependencies]
+scanner-core = { path = "../scanner-core" }
+scanner-http = { path = "../scanner-http" }
+scanner-report = { path = "../scanner-report" }
+scanner-source = { path = "../scanner-source" }
+serde_json.workspace = true
+url.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-util.workspace = true
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+uuid.workspace = true

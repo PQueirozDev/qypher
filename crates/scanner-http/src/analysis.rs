@@ -165,8 +165,65 @@ pub fn cookie_prefix_violation(name: &str, attrs: &[String], secure: bool) -> bo
     }
 }
 
+/// O valor cita um host ou IP da rede interna (RFC 1918, loopback, sufixos internos).
+pub fn internal_reference(value: &str) -> bool {
+    value
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | ';' | '/' | '(' | ')' | '[' | ']' | '@')
+        })
+        .filter(|t| !t.is_empty())
+        .any(|token| {
+            // Remove porta (host:8080) sem quebrar IPv6.
+            let host = match token.rsplit_once(':') {
+                Some((h, port)) if port.bytes().all(|b| b.is_ascii_digit()) && !h.contains(':') => {
+                    h
+                }
+                _ => token,
+            }
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+            if let Ok(std::net::IpAddr::V4(ip)) = host.parse::<std::net::IpAddr>() {
+                return ip.is_private() || ip.is_loopback();
+            }
+            host == "localhost"
+                || [
+                    ".internal",
+                    ".local",
+                    ".lan",
+                    ".corp",
+                    ".intranet",
+                    ".localdomain",
+                    ".localhost",
+                ]
+                .iter()
+                .any(|suffix| host.ends_with(suffix) && host.len() > suffix.len())
+        })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn internal_references() {
+        for v in [
+            "http://10.0.0.5:8080/login",
+            "1.1 app.internal",
+            "backend-1.corp",
+            "http://localhost:3000/",
+            "192.168.1.2",
+        ] {
+            assert!(super::internal_reference(v), "{v}");
+        }
+        for v in [
+            "https://www.exemplo.com/login",
+            "1.1 varnish",
+            "/login?next=/",
+            "1.1 vegur, 1.1 cloudfront",
+            "8.8.8.8",
+        ] {
+            assert!(!super::internal_reference(v), "{v}");
+        }
+    }
+
     use super::*;
 
     #[test]

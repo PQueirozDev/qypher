@@ -1,7 +1,9 @@
 pub mod compare;
 pub mod model;
 pub mod policy;
+pub mod presets;
 pub mod risk;
+pub mod secrets;
 pub mod taxonomy;
 pub use compare::*;
 pub use model::*;

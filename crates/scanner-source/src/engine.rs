@@ -43,6 +43,12 @@ fn is_lockfile(path: &Path) -> bool {
     )
 }
 
+/// Pastas com o resultado do build do front-end: é o que chega ao navegador do visitante.
+/// São lidas depois do código-fonte e só com as regras de segredo.
+fn build_output_directory(name: &str) -> bool {
+    matches!(name, "dist" | "build" | "out")
+}
+
 fn skip_directory(name: &str) -> bool {
     matches!(
         name,
@@ -51,8 +57,6 @@ fn skip_directory(name: &str) -> bool {
             | ".hg"
             | "node_modules"
             | "target"
-            | "dist"
-            | "build"
             | ".venv"
             | "venv"
             | "vendor"
@@ -124,7 +128,10 @@ pub fn inspect(
     let capability = Dir::open_ambient_dir(&root, ambient_authority())
         .map_err(|_| "Falha ao abrir o escopo local.")?;
     let clock = Instant::now();
-    let mut dirs = VecDeque::from([(PathBuf::from("."), 0usize)]);
+    let mut dirs = VecDeque::from([(PathBuf::from("."), 0usize, false)]);
+    // Saída de build fica para o fim: não consome o orçamento antes do código-fonte.
+    let mut built_dirs: VecDeque<(PathBuf, usize, bool)> = VecDeque::new();
+    let mut built_files = 0u32;
     let directory_budget = scan.config.max_files.saturating_mul(4).saturating_add(1024);
     let mut discovered_directories = 1u32;
     let mut seen = BTreeMap::<(String, String, String), usize>::new();
@@ -133,7 +140,9 @@ pub fn inspect(
     let mut cloud = cloud::Inspector::default();
     scan.log("source.readonly","Leitura por capability de diretório. Scripts, hooks e binários do alvo não serão executados.");
     progress(scan);
-    'walk: while let Some((relative, depth)) = dirs.pop_front() {
+    'walk: while let Some((relative, depth, built)) =
+        dirs.pop_front().or_else(|| built_dirs.pop_front())
+    {
         if cancelled() {
             return Err("cancelled".into());
         }
@@ -184,14 +193,32 @@ pub fn inspect(
                 continue;
             }
             if metadata.is_dir() {
-                if skip_directory(&entry.file_name().to_string_lossy()) {
+                let name = entry.file_name().to_string_lossy().to_string();
+                // Next.js: só `.next/static` vai para o navegador; cache e servidor ficam fora.
+                let (path, depth, into_build) = if name == ".next" && !built {
+                    let static_dir = path.join("static");
+                    match fs::symlink_metadata(root.join(&static_dir)) {
+                        Ok(m) if m.is_dir() && !reparse(&m) => (static_dir, depth + 1, true),
+                        _ => {
+                            scan.stats.skipped += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    (path, depth, built || build_output_directory(&name))
+                };
+                if skip_directory(&name) {
                     scan.stats.skipped += 1;
                 } else if discovered_directories >= directory_budget {
                     scan.stats.truncated = true;
                     scan.stats.skipped += 1;
                 } else {
                     discovered_directories += 1;
-                    dirs.push_back((path, depth + 1));
+                    if into_build && !built {
+                        built_dirs.push_back((path, depth + 1, true));
+                    } else {
+                        dirs.push_back((path, depth + 1, into_build));
+                    }
                 }
                 continue;
             }
@@ -248,6 +275,22 @@ pub fn inspect(
             }
             let text = std::str::from_utf8(&bytes).map_err(|_| "Falha ao interpretar texto.")?;
             let ext = extension(&path);
+            if built {
+                // Saída de build: só segredos. SAST e dependências já valem para o fonte.
+                built_files += 1;
+                if scan.config.secrets && scan.findings.len() < 5000 {
+                    let found = rules::analyze_text(&relative_path, &ext, text, false, true, false);
+                    scan.findings.extend(found);
+                    if scan.findings.len() > 5000 {
+                        scan.findings.truncate(5000);
+                        scan.stats.truncated = true;
+                    }
+                }
+                if scan.stats.files.is_multiple_of(25) {
+                    progress(scan);
+                }
+                continue;
+            }
             if scan.config.sast {
                 cloud.inspect(&relative_path, text);
             }
@@ -399,6 +442,12 @@ pub fn inspect(
             scan.dependencies.len()
         ),
     );
+    if built_files > 0 {
+        scan.log(
+            "source.build-output",
+            &format!("{built_files} arquivo(s) de saída de build (dist/, build/, out/, .next/static/) verificados só com as regras de segredo: é o código que chega ao navegador."),
+        );
+    }
     progress(scan);
     Ok(())
 }
@@ -471,6 +520,57 @@ mod tests {
         assert_eq!(s.stats.files, 1);
         assert!(s.findings.iter().any(|f| f.category == "suspicious"));
         assert!(s.stats.skipped > 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn build_output_is_checked_for_secrets_only() {
+        let root = fixture();
+        let secret = ["sk_live_", "51H8aB2cD3eF4gH5iJ6kL7mN8"].concat();
+        fs::create_dir_all(root.join("dist/assets")).unwrap();
+        fs::write(
+            root.join("dist/assets/index.js"),
+            format!("const k=\"{secret}\";eval(atob(x));"),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join(".next/static/chunks")).unwrap();
+        fs::write(
+            root.join(".next/static/chunks/app.js"),
+            concat!("var t=\"gh", "p_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8\";"),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join(".next/cache")).unwrap();
+        fs::write(
+            root.join(".next/cache/x.js"),
+            concat!("var t=\"gh", "p_Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2\";"),
+        )
+        .unwrap();
+        fs::write(root.join("app.js"), "eval(atob(input));").unwrap();
+        let c = SourceConfig {
+            authorized: true,
+            ..SourceConfig::default()
+        };
+        let mut s = SourceScan::new("fixture".into(), c);
+        inspect(&root, &mut s, &|| false, &|_| {}).unwrap();
+        let at = |path: &str| -> Vec<&str> {
+            s.findings
+                .iter()
+                .filter(|f| f.path == path)
+                .map(|f| f.category.as_str())
+                .collect()
+        };
+        assert_eq!(
+            at("dist/assets/index.js"),
+            vec!["secrets"],
+            "só segredos no build"
+        );
+        assert_eq!(at(".next/static/chunks/app.js"), vec!["secrets"]);
+        assert!(at(".next/cache/x.js").is_empty(), "cache do Next fica fora");
+        assert!(
+            at("app.js").contains(&"suspicious"),
+            "fonte mantém todas as regras"
+        );
+        assert!(s.logs.iter().any(|l| l.event == "source.build-output"));
+        assert!(!format!("{:?}", s.findings).contains(&secret));
         fs::remove_dir_all(&root).unwrap();
     }
     #[test]
