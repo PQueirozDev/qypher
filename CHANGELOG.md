@@ -1,6 +1,6 @@
 # Changelog
 
-## Próxima versão
+## 0.1.8
 
 - **O Qypher passa a ser só terminal.** O aplicativo desktop deixa de ser distribuído: as releases trazem apenas o CLI `qypher`. Quem usa o app continua na 0.1.7, que não recebe esta versão pela atualização automática; para seguir, instale o CLI.
 - **Instalação em uma linha:** `irm https://qypher.pqueirozdev.com.br/install.ps1 | iex` no Windows e `curl -fsSL https://qypher.pqueirozdev.com.br/install.sh | sh` no Linux e no macOS. Os instaladores baixam da última release, conferem o SHA-256, não pedem administrador e desinstalam com `-Uninstall`. Os arquivos têm nomes fixos (`qypher-windows-x64.exe`, `qypher-linux-x64`, `qypher-macos-universal`, cada um com `.sha256`), e o executável do Windows não depende mais do Visual C++ Redistributable.
