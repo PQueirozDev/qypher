@@ -1,6 +1,6 @@
 # Changelog
 
-## Não lançado
+## 0.1.9
 
 - **Aviso de atualização:** no terminal, o qypher confere uma vez por dia se saiu versão nova e avisa ao abrir a sessão e ao fim das auditorias. `qypher atualizar` (ou `/atualizar`) baixa a versão, confere o SHA-256, testa o executável novo e só então troca o atual; `--check` só verifica. `QYPHER_NO_UPDATE_CHECK=1` desliga o aviso.
 - **Achados mais completos:** severidade Crítica, confiança (confirmado, observado, suspeita), parâmetro afetado, categoria real (Exposição, Segredos, API, Cabeçalhos, TLS…), explicação do risco e CVSS 3.1 calculado onde o vetor é justificável (arquivos sensíveis expostos). Relatórios antigos continuam legíveis e a comparação com o histórico não muda.
