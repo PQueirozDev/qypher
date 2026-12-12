@@ -386,6 +386,9 @@ pub(crate) async fn script_bundles(
     let mut fetched = 0usize;
     let mut total = 0usize;
     let mut chunks_found = 0usize;
+    let mut bundle_routes = 0usize;
+    let mut internal_routes: Vec<String> = vec![];
+    let mut internal_at: Option<Url> = None;
     while let Some(target) = queue.pop_front() {
         if fetched >= cap || total >= BUNDLES_TOTAL_LIMIT {
             break;
@@ -420,6 +423,26 @@ pub(crate) async fn script_bundles(
         let source = String::from_utf8_lossy(&body.bytes);
         if status == 200 {
             hints.collect(&source);
+            // Rotas que o código chama ou declara: entram no inventário para os testes de API.
+            let routes: Vec<scanner_core::Endpoint> =
+                crate::crawl::routes_from_bundle(&source, &target)
+                    .into_iter()
+                    .filter(|e| Url::parse(&e.url).is_ok_and(|u| scan.config.check_url(&u).is_ok()))
+                    .collect();
+            for e in &routes {
+                if let Ok(u) = Url::parse(&e.url) {
+                    let path = u.path().to_string();
+                    if crate::crawl::internal_route(&path)
+                        && !internal_routes.contains(&path)
+                        && internal_routes.len() < 10
+                    {
+                        internal_routes.push(path);
+                        internal_at.get_or_insert_with(|| target.clone());
+                    }
+                }
+            }
+            bundle_routes += routes.len();
+            crate::crawl::add_endpoints(&mut scan.inventory, routes);
         }
         if status == 200 {
             let libraries = crate::tech::from_bundle(&source);
@@ -537,6 +560,33 @@ pub(crate) async fn script_bundles(
         ),
         LogLevel::Info,
     );
+    if bundle_routes > 0 {
+        scan.log(
+            "bundle.routes",
+            &format!(
+                "{bundle_routes} rota(s) citada(s) nos bundles entraram no inventário (nenhuma foi chamada aqui)."
+            ),
+            LogLevel::Info,
+        );
+    }
+    if let Some(at) = internal_at {
+        let mut f = Finding::at(
+            "disclosure.bundle-routes",
+            at.as_str(),
+            "Rotas administrativas citadas no código do site",
+            Severity::Info,
+            &format!(
+                "O JavaScript público cita {}: {}.",
+                if internal_routes.len() == 1 { "esta rota" } else { "estas rotas" },
+                internal_routes.join(", ")
+            ),
+            "Qualquer visitante lê essas rotas no código do site. Não é falha por si só, mas mostra a atacantes onde tentar entrar.",
+            "Confirme que cada rota exige login e permissão no servidor, não só no menu do front-end. Rotas de depuração ou de teste não devem ir para o build de produção.",
+            "OWASP WSTG-INFO-05 Revisar conteúdo e metadados — https://owasp.org/www-project-web-security-testing-guide/",
+        );
+        f.confidence = Confidence::Firm;
+        scan.findings.push(f);
+    }
     Ok(bundles)
 }
 

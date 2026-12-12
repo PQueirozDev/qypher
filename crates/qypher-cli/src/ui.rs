@@ -488,8 +488,12 @@ pub struct Progress {
 struct Snapshot {
     done: usize,
     total: usize,
-    findings: usize,
+    /// Achados por severidade, da mais grave para a menos.
+    counts: Vec<(Severity, usize)>,
     last: String,
+    /// Fase e requisições em tempo real (o relógio lê entre uma atualização e outra).
+    live: scanner_core::Live,
+    config: scanner_core::ScanConfig,
 }
 
 /// Verbos que se revezam a cada 4 segundos.
@@ -518,29 +522,53 @@ impl Progress {
     /// Pedaços da linha: (texto, código de cor).
     fn segments(&self) -> Vec<(String, &'static str)> {
         let icons = self.style.icons;
-        let (done, total, findings, last) = match &self.snapshot {
-            Some(s) => (s.done, s.total, s.findings, s.last.as_str()),
-            None => (0, 1, 0, "Preparando…"),
-        };
         let elapsed = self.started.elapsed().as_secs();
         let verb = VERBS[(elapsed / 4) as usize % VERBS.len()];
         let spinner = icons.spinner[self.frame % icons.spinner.len()];
-        const BAR: usize = 16;
-        let filled = done * BAR / total.max(1);
         let b = icons.bullet;
-        vec![
-            (format!("{spinner} {verb}{} ", icons.ellipsis), "1;accent"),
-            (icons.bar_on.repeat(filled), "accent"),
-            (icons.bar_off.repeat(BAR - filled), "frame"),
-            (
-                format!(
-                    " {done}/{total} req {b} {} {b} {elapsed}s",
-                    plural(findings, "achado", "achados")
-                ),
-                "",
-            ),
-            (format!(" {b} {last}"), "2"),
-        ]
+        let mut out = vec![(format!("{spinner} {verb}{} ", icons.ellipsis), "1;accent")];
+        let Some(s) = &self.snapshot else {
+            out.push(("Preparando".to_string() + icons.ellipsis, "2"));
+            return out;
+        };
+        // A barra mede as fases (a contagem de requisições fica ao lado, como número).
+        let phase = s.live.phase();
+        let (at, phases) = phase.position(&s.config);
+        const BAR: usize = 12;
+        let filled = at.saturating_sub(1) * BAR / phases.max(1);
+        let done = s.done.max(s.live.requests() as usize);
+        out.push((icons.bar_on.repeat(filled), "accent"));
+        out.push((icons.bar_off.repeat(BAR - filled), "frame"));
+        let step = if at > 0 {
+            format!(" {at}/{phases} {}", phase.label())
+        } else {
+            format!(" {}", phase.label())
+        };
+        out.push((step, "1"));
+        out.push((format!(" {b} {done}/{} req {b} ", s.total), ""));
+        let shown: Vec<&(Severity, usize)> = s
+            .counts
+            .iter()
+            .filter(|(sev, n)| *n > 0 && !matches!(sev, Severity::Info | Severity::Unrated))
+            .collect();
+        if shown.is_empty() {
+            let total: usize = s.counts.iter().map(|(_, n)| n).sum();
+            out.push((plural(total, "achado", "achados"), ""));
+        } else {
+            for (i, (sev, n)) in shown.iter().enumerate() {
+                let name = severity_name(sev);
+                let name = if *n == 1 {
+                    name.to_string()
+                } else {
+                    format!("{name}s")
+                };
+                let sep = if i + 1 < shown.len() { " " } else { "" };
+                out.push((format!("{n} {name}{sep}"), Style::severity_color(sev)));
+            }
+        }
+        out.push((format!(" {b} {elapsed}s"), ""));
+        out.push((format!(" {b} {}", s.last), "2"));
+        out
     }
     /// A linha sem cor, já cortada na largura (usada nos testes).
     #[cfg(test)]
@@ -587,10 +615,27 @@ impl Progress {
         let _ = err.flush();
     }
     pub fn update(&mut self, scan: &Scan) {
+        let order = [
+            Severity::Critical,
+            Severity::High,
+            Severity::Medium,
+            Severity::Low,
+            Severity::Info,
+            Severity::Unrated,
+        ];
+        let counts = order
+            .into_iter()
+            .map(|sev| {
+                let n = scan.findings.iter().filter(|f| f.severity == sev).count();
+                (sev, n)
+            })
+            .collect();
         self.snapshot = Some(Snapshot {
             done: scan.request_count as usize,
             total: scan.config.max_requests.max(1) as usize,
-            findings: scan.findings.len(),
+            counts,
+            live: scan.live.clone(),
+            config: scan.config.clone(),
             last: scan
                 .logs
                 .last()
@@ -824,8 +869,16 @@ pub fn summary_with(style: &Style, scan: &Scan, ctx: &SummaryContext) -> String 
             2,
         )));
     }
+    // Numeração igual à de /achados e /detalhe (todos os achados, na mesma ordem).
+    let list: Vec<(usize, &Finding)> = sorted(&scan.findings)
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| (i + 1, f))
+        .collect();
+    // Marcados como falso positivo ou corrigido saem das contagens e vão para o fim.
+    let (open, marked): (Vec<_>, Vec<_>) = list.iter().partition(|(_, f)| f.status.counts());
     // Auditoria que falhou ou foi cancelada não "passou": só a concluída ganha o aviso verde.
-    if scan.findings.is_empty() && scan.status == ScanStatus::Completed {
+    if open.is_empty() && scan.status == ScanStatus::Completed {
         out.push('\n');
         out.push_str(&style.green(&style.wrap(
             &format!(
@@ -835,28 +888,108 @@ pub fn summary_with(style: &Style, scan: &Scan, ctx: &SummaryContext) -> String 
             0,
         )));
     }
-    let list = sorted(&scan.findings);
     let mut current: Option<u8> = None;
-    for f in &list {
+    for (n, f) in &open {
         let level = rank(&f.severity);
+        let compact = level <= rank(&Severity::Info);
         if current != Some(level) {
             current = Some(level);
-            let n = list.iter().filter(|x| rank(&x.severity) == level).count();
+            let total = open
+                .iter()
+                .filter(|(_, x)| rank(&x.severity) == level)
+                .count();
             out.push('\n');
-            let count = ui_count(n);
-            let visible = severity_title(&f.severity).chars().count() + 3 + count.chars().count();
+            let count = ui_count(total);
+            // Largura do selo ("[INFO]" para informativos e sem classificação).
+            let label = if compact {
+                "INFO"
+            } else {
+                severity_title(&f.severity)
+            };
+            let visible = label.chars().count() + 3 + count.chars().count();
             out.push_str(&style.section(
                 &format!("{} {}", style.badge(&f.severity), style.dim(&count)),
                 visible,
             ));
-        } else {
+        } else if !compact {
             out.push('\n');
         }
-        out.push_str(&finding(style, f, None));
+        if compact {
+            // Informativos: uma linha cada, o detalhe fica no /detalhe.
+            out.push_str(&style.wrap(
+                &format!(
+                    "{} {} {}",
+                    style.dim(&format!("#{n}")),
+                    printable(&f.title, 200),
+                    style.dim(&format!("{} {}", icons.bullet, printable(&f.location, 200)))
+                ),
+                0,
+            ));
+        } else {
+            let icon = format!(
+                "{} {}",
+                style.dim(&format!("#{n}")),
+                style.severity_icon(&f.severity)
+            );
+            out.push_str(&finding(style, f, Some(icon)));
+        }
     }
-    let count = |s: Severity| scan.findings.iter().filter(|f| f.severity == s).count();
+    if !marked.is_empty() {
+        out.push('\n');
+        out.push_str(&format!(
+            "{} {}\n",
+            style.bold("Marcados por você"),
+            style.dim(&format!("({}, fora das contagens)", marked.len()))
+        ));
+        for (n, f) in &marked {
+            out.push_str(&style.dim(&style.wrap(
+                &format!(
+                    "#{n} {} {} {}",
+                    printable(&f.title, 200),
+                    icons.bullet,
+                    f.status.label()
+                ),
+                2,
+            )));
+        }
+    }
+    if !scan.inventory.is_empty() {
+        let inv = &scan.inventory;
+        let b = icons.bullet;
+        let line = format!(
+            "{} {} {b} {} {b} {} {b} {}",
+            style.dim("Inventário:"),
+            plural(inv.pages.len(), "página", "páginas"),
+            plural(inv.forms.len(), "formulário", "formulários"),
+            plural(inv.parameters.len(), "parâmetro", "parâmetros"),
+            plural(inv.endpoints.len(), "endpoint", "endpoints"),
+        );
+        let techs: Vec<String> = inv
+            .technologies
+            .iter()
+            .take(6)
+            .map(|t| match &t.version {
+                Some(v) => format!("{} {v}", printable(&t.name, 40)),
+                None => printable(&t.name, 40),
+            })
+            .collect();
+        out.push('\n');
+        out.push_str(&style.wrap(&line, 0));
+        if !techs.is_empty() {
+            out.push_str(&style.wrap(
+                &format!(
+                    "{} {}",
+                    style.dim("Tecnologias:"),
+                    techs.join(&format!(" {b} "))
+                ),
+                0,
+            ));
+        }
+    }
+    let count = |s: Severity| open.iter().filter(|(_, f)| f.severity == s).count();
     out.push_str(&format!(
-        "\nResumo: {}  {}  {}  {}\n",
+        "\nResumo: {}  {}  {}  {}  {}\n",
+        style.severity_count(count(Severity::Critical), &Severity::Critical),
         style.severity_count(count(Severity::High), &Severity::High),
         style.severity_count(count(Severity::Medium), &Severity::Medium),
         style.severity_count(count(Severity::Low), &Severity::Low),
@@ -995,6 +1128,63 @@ mod tests {
     }
 
     #[test]
+    fn summary_numbers_findings_counts_critical_and_sets_triaged_apart() {
+        let mut scan = Scan::new(scanner_core::ScanConfig {
+            project_id: "p".into(),
+            url: "https://a.com/".into(),
+            authorized: true,
+            allow_private: false,
+            path_prefix: "/".into(),
+            max_requests: 200,
+            max_redirects: 0,
+            timeout_seconds: 5,
+            discovery: true,
+            active_checks: false,
+            external_hosts: vec![],
+            allow_osv: false,
+            authorization: None,
+        });
+        scan.status = ScanStatus::Completed;
+        let f = |id: &str, title: &str, sev: Severity| {
+            scanner_core::Finding::at(id, "https://a.com/x", title, sev, "e", "i", "corrija", "r")
+        };
+        scan.findings = vec![
+            f("a.info", "Nota informativa", Severity::Info),
+            f("a.crit", "Chave privada exposta", Severity::Critical),
+            f("a.high", "Arquivo .env exposto", Severity::High),
+        ];
+        scan.findings[2].status = scanner_core::FindingStatus::FalsePositive;
+        scan.inventory.pages.push("https://a.com/".into());
+        let ctx = SummaryContext {
+            scope: "a.com",
+            mode: "profunda",
+            elapsed: None,
+            reports: &[],
+            tips: &[],
+            since: None,
+        };
+        let out = summary_with(&Style::plain(Some(120)), &scan, &ctx);
+        // Ordem de /achados: crítica (#1), alta (#2), informativo (#3).
+        assert!(
+            out.contains("#1 ") && out.contains("Chave privada exposta"),
+            "{out}"
+        );
+        assert!(out.contains("#3 Nota informativa"), "{out}");
+        assert!(out.contains("Marcados por você"), "{out}");
+        assert!(
+            out.contains("#2 Arquivo .env exposto * falso positivo"),
+            "{out}"
+        );
+        let resumo = out.lines().find(|l| l.starts_with("Resumo:")).unwrap();
+        assert!(resumo.contains("1 crítica"), "{resumo}");
+        assert!(
+            resumo.contains("0 altas") || resumo.contains("0 alta"),
+            "{resumo}"
+        );
+        assert!(out.contains("Inventário: 1 página"), "{out}");
+    }
+
+    #[test]
     fn progress_never_exceeds_the_window() {
         let mut scan = Scan::new(scanner_core::ScanConfig {
             project_id: "p".into(),
@@ -1029,10 +1219,25 @@ mod tests {
         progress.update(&scan);
         let line = progress.line();
         assert!(line.chars().count() <= 59, "{line}");
+        // Fase 2 de 6 (rastreamento): 1/6 da barra preenchida.
+        scan.set_phase(scanner_core::Phase::Crawl);
+        scan.findings.push(scanner_core::Finding::at(
+            "x.y",
+            "https://a.com/",
+            "t",
+            Severity::High,
+            "e",
+            "i",
+            "f",
+            "r",
+        ));
+        progress.columns = 200;
+        progress.update(&scan);
+        let line = progress.line();
         let bar = format!(
-            "Auditando... {}{} 57/200 req",
-            "#".repeat(4),
-            "-".repeat(12)
+            "Auditando... {}{} 2/6 Rastreando páginas * 57/200 req * 1 alta",
+            "#".repeat(2),
+            "-".repeat(10)
         );
         assert!(line.contains(&bar), "{line}");
     }

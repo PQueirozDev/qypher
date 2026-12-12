@@ -853,6 +853,97 @@ pub struct Scan {
     /// Ritmo das requisições (pausa pedida por 429). Só existe durante a execução.
     #[serde(skip)]
     pub pacing: Pacing,
+    /// Fase e requisições em tempo real, para o indicador de progresso. Não vai para o JSON.
+    #[serde(skip)]
+    pub live: Live,
+}
+
+/// Fase da auditoria, mostrada no indicador de progresso.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Starting,
+    Page,
+    Crawl,
+    Exposures,
+    Bundles,
+    Apis,
+    Technologies,
+    Backends,
+    Active,
+}
+
+impl Phase {
+    const ALL: [Phase; 9] = [
+        Phase::Starting,
+        Phase::Page,
+        Phase::Crawl,
+        Phase::Exposures,
+        Phase::Bundles,
+        Phase::Apis,
+        Phase::Technologies,
+        Phase::Backends,
+        Phase::Active,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Phase::Starting => "Preparando",
+            Phase::Page => "Página e cabeçalhos",
+            Phase::Crawl => "Rastreando páginas",
+            Phase::Exposures => "Arquivos expostos",
+            Phase::Bundles => "Bundles JavaScript",
+            Phase::Apis => "APIs",
+            Phase::Technologies => "Tecnologias",
+            Phase::Backends => "Back-ends",
+            Phase::Active => "Testes ativos",
+        }
+    }
+
+    /// Posição desta fase (a partir de 1) e quantas fases a configuração tem.
+    /// Back-ends dividem a posição de Tecnologias: só rodam quando aparecem pistas.
+    pub fn position(&self, config: &ScanConfig) -> (usize, usize) {
+        let mut order = vec![Phase::Page];
+        if config.discovery {
+            order.extend([
+                Phase::Crawl,
+                Phase::Exposures,
+                Phase::Bundles,
+                Phase::Apis,
+                Phase::Technologies,
+            ]);
+        }
+        if config.active_checks {
+            order.push(Phase::Active);
+        }
+        let me = if *self == Phase::Backends {
+            Phase::Technologies
+        } else {
+            *self
+        };
+        let at = order.iter().position(|p| *p == me).map_or(0, |i| i + 1);
+        (at, order.len())
+    }
+}
+
+/// Andamento compartilhado entre o motor e a interface enquanto a auditoria roda.
+#[derive(Clone, Debug, Default)]
+pub struct Live(std::sync::Arc<LiveState>);
+
+#[derive(Debug, Default)]
+pub struct LiveState {
+    requests: std::sync::atomic::AtomicU32,
+    phase: std::sync::atomic::AtomicU8,
+}
+
+impl Live {
+    pub fn requests(&self) -> u32 {
+        self.0.requests.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn phase(&self) -> Phase {
+        let i = self.0.phase.load(std::sync::atomic::Ordering::Relaxed) as usize;
+        Phase::ALL.get(i).copied().unwrap_or_default()
+    }
 }
 
 /// Controle de ritmo compartilhado por todas as fases que enviam requisições.
@@ -1012,7 +1103,26 @@ impl Scan {
             blocked_redirect: None,
             inventory: Inventory::default(),
             pacing: Pacing::default(),
+            live: Live::default(),
         }
+    }
+
+    /// Conta requisições enviadas (e atualiza o andamento em tempo real).
+    pub fn add_requests(&mut self, n: u16) {
+        self.request_count = self.request_count.saturating_add(n);
+        self.live.0.requests.store(
+            u32::from(self.request_count),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Marca a fase em andamento, para o indicador de progresso.
+    pub fn set_phase(&mut self, phase: Phase) {
+        let i = Phase::ALL.iter().position(|p| *p == phase).unwrap_or(0) as u8;
+        self.live
+            .0
+            .phase
+            .store(i, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

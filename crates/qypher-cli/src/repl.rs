@@ -60,13 +60,18 @@ const SLASH: &[Slash] = &[
     },
     Slash {
         name: "/achados",
-        usage: "",
-        about: "Lista os achados da última auditoria",
+        usage: "[alta | api | segredos…]",
+        about: "Lista os achados da última auditoria (filtra por severidade ou categoria)",
     },
     Slash {
         name: "/detalhe",
         usage: "<número>",
         about: "Mostra um achado por completo",
+    },
+    Slash {
+        name: "/triagem",
+        usage: "<número | ID> <situação>",
+        about: "Marca um achado: confirmado, falso-positivo, corrigido ou aberto",
     },
     Slash {
         name: "/inventario",
@@ -687,12 +692,23 @@ fn detail(style: &Style, index: usize, f: &Finding) -> String {
     out.push_str(&ui::finding(style, f, None));
     for (label, text) in [
         ("O que é", f.description.as_str()),
+        ("Por que importa", f.explanation.as_str()),
         ("Impacto", f.impact.as_str()),
         ("Como confirmar", f.verification.as_str()),
     ] {
-        if !text.is_empty() {
+        if !text.is_empty() && !(label == "Impacto" && text == f.explanation) {
             out.push_str(&format!("  {}\n", style.accent(&style.bold(label))));
             out.push_str(&style.wrap(text, 4));
+        }
+    }
+    if let Some(c) = &f.cvss {
+        out.push_str(&format!(
+            "  {}\n",
+            style.accent(&style.bold(&format!("CVSS {:.1}", c.score)))
+        ));
+        out.push_str(&style.dim(&style.wrap(&c.vector, 4)));
+        if !c.justification.is_empty() {
+            out.push_str(&style.wrap(&c.justification, 4));
         }
     }
     if !f.references.is_empty() {
@@ -701,6 +717,10 @@ fn detail(style: &Style, index: usize, f: &Finding) -> String {
             out.push_str(&style.dim(&style.wrap(&format!("{} {r}", style.icons.item), 4)));
         }
     }
+    out.push_str(&style.dim(&style.wrap(
+        &format!("Alarme falso? /triagem {index} falso-positivo · já corrigiu? /triagem {index} corrigido"),
+        2,
+    )));
     out
 }
 
@@ -939,7 +959,8 @@ async fn execute(line: &str, session: &mut Session, style: &Style) -> bool {
             Some("ativa" | "ativo" | "active") => session.mode = Mode::Active,
             _ => warn(style, "Use /modo rápida, /modo profunda ou /modo ativa."),
         },
-        "/achados" | "/findings" => findings(style),
+        "/achados" | "/findings" => findings(style, &rest.join(" ")),
+        "/triagem" | "/triage" => triage(style, &rest),
         "/detalhe" | "/detail" => {
             let last = LAST.lock().unwrap();
             match (
@@ -1096,7 +1117,77 @@ async fn audit(mut rest: Vec<String>, session: &mut Session, style: &Style, mode
     true
 }
 
-fn findings(style: &Style) {
+/// `/triagem <n|ID> <situação>`: grava a marcação e atualiza a auditoria da sessão.
+fn triage(style: &Style, rest: &[String]) {
+    let (Some(target), Some(word)) = (rest.first(), rest.get(1)) else {
+        warn(
+            style,
+            "Use /triagem <número ou ID> <confirmado | falso-positivo | corrigido | aberto>.",
+        );
+        return;
+    };
+    let Some(status) = crate::triage::parse_status(word) else {
+        warn(
+            style,
+            &format!("Situação desconhecida: {word}. Use confirmado, falso-positivo, corrigido ou aberto."),
+        );
+        return;
+    };
+    let mut last = LAST.lock().unwrap();
+    let id = match target.trim_start_matches('#').parse::<usize>() {
+        Ok(n) => match last.as_ref().map(|l| sorted(&l.scan)) {
+            None => {
+                warn(
+                    style,
+                    "Nenhuma auditoria nesta sessão ainda: use o ID mostrado no relatório.",
+                );
+                return;
+            }
+            Some(list) => match list.get(n.wrapping_sub(1)) {
+                Some(f) => f.id.clone(),
+                None => {
+                    warn(style, &format!("Não há achado #{n}."));
+                    return;
+                }
+            },
+        },
+        Err(_) => target.to_ascii_lowercase(),
+    };
+    match crate::triage::set(&id, status) {
+        Ok(_) => {
+            if let Some(last) = last.as_mut() {
+                crate::triage::apply(&mut last.scan);
+            }
+            let short: String = id.chars().take(8).collect();
+            done(
+                style,
+                &format!(
+                    "Achado {short} marcado como {}.{}",
+                    status.label(),
+                    if status.counts() {
+                        ""
+                    } else {
+                        " Ele sai das contagens nas próximas auditorias."
+                    }
+                ),
+            );
+        }
+        Err(e) => warn(style, &e),
+    }
+}
+
+/// O filtro de `/achados` casa com a severidade (`alta`) ou com a categoria (`api`).
+fn matches_filter(f: &Finding, filter: &str) -> bool {
+    let filter = fold(filter.trim());
+    if filter.is_empty() {
+        return true;
+    }
+    fold(ui::severity_name(&f.severity)) == filter
+        || fold(&f.category).contains(&filter)
+        || fold(f.status.label()).replace(' ', "-") == filter.replace(' ', "-")
+}
+
+fn findings(style: &Style, filter: &str) {
     let last = LAST.lock().unwrap();
     let Some(last) = last.as_ref() else {
         warn(
@@ -1105,35 +1196,59 @@ fn findings(style: &Style) {
         );
         return;
     };
-    let list = sorted(&last.scan);
-    if list.is_empty() {
+    let all = sorted(&last.scan);
+    if all.is_empty() {
         done(
             style,
             "A última auditoria não teve achados nesta cobertura.",
         );
         return;
     }
+    // Os números continuam os da lista completa, para /detalhe e /triagem.
+    let list: Vec<(usize, &Finding)> = all
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (i + 1, f))
+        .filter(|(_, f)| matches_filter(f, filter))
+        .collect();
+    if list.is_empty() {
+        warn(
+            style,
+            &format!("Nenhum achado com \"{filter}\". Filtre por severidade (alta, média…) ou categoria (api, segredos…)."),
+        );
+        return;
+    }
     println!(
         "{} {}",
-        style.bold(&format!("{} achados", list.len())),
+        style.bold(&if list.len() == all.len() {
+            format!("{} achados", list.len())
+        } else {
+            format!("{} de {} achados", list.len(), all.len())
+        }),
         style.dim(&format!(
             "{} {}",
             style.icons.bullet,
             crate::commands::scope_label(&last.scan.config)
         ))
     );
-    for (i, f) in list.iter().enumerate() {
+    for (n, f) in &list {
+        let status = if f.status == scanner_core::FindingStatus::Open {
+            String::new()
+        } else {
+            format!(" [{}]", f.status.label())
+        };
         println!(
-            " {} {} {} {}",
-            style.dim(&format!("{:>2}", i + 1)),
+            " {} {} {}{} {}",
+            style.dim(&format!("{n:>2}")),
             style.severity_icon(&f.severity),
             f.title,
+            style.yellow(&status),
             style.dim(&format!("{} {}", style.icons.bullet, f.location))
         );
     }
     println!(
         "{}",
-        style.dim("  /detalhe <n> para ver um achado por completo")
+        style.dim("  /detalhe <n> mostra um achado por completo · /triagem <n> falso-positivo marca um alarme falso")
     );
 }
 
@@ -1301,6 +1416,30 @@ pub async fn run() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn findings_filter_matches_severity_category_and_status() {
+        let mut f = Finding::at(
+            "x.y",
+            "https://a.com/",
+            "t",
+            scanner_core::Severity::High,
+            "e",
+            "i",
+            "f",
+            "r",
+        );
+        f.category = "API".into();
+        assert!(matches_filter(&f, ""));
+        assert!(matches_filter(&f, "alta"));
+        assert!(matches_filter(&f, "api"));
+        assert!(!matches_filter(&f, "média"));
+        assert!(!matches_filter(&f, "segredos"));
+        f.status = scanner_core::FindingStatus::FalsePositive;
+        assert!(matches_filter(&f, "falso-positivo"));
+        let detail = detail(&Style::plain(Some(100)), 4, &f);
+        assert!(detail.contains("/triagem 4 falso-positivo"), "{detail}");
+    }
 
     fn press(editor: &mut Editor, session: &Session, code: KeyCode) -> Action {
         editor.key(KeyEvent::new(code, KeyModifiers::NONE), session)

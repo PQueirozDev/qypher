@@ -307,7 +307,7 @@ impl External<'_> {
             return Ok(None);
         }
         crate::throttle::wait_turn(scan, cancel).await?;
-        scan.request_count += 1;
+        scan.add_requests(1);
         let mut request = self.client.get(target.clone());
         for (name, value) in headers {
             request = request.header(*name, *value);

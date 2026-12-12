@@ -18,6 +18,37 @@ const A05: &str = "A05:2021 Configuração insegura";
 const A06: &str = "A06:2021 Componentes vulneráveis e desatualizados";
 const A07: &str = "A07:2021 Falhas de identificação e autenticação";
 const A08: &str = "A08:2021 Falhas de integridade de software e dados";
+const A09: &str = "A09:2021 Falhas de registro e monitoramento";
+
+/// Repositório de controle de versão exposto (não confundir com `.git-credentials`).
+fn is_repository(id: &str) -> bool {
+    matches!(
+        id,
+        "exposure.git-head" | "exposure.git-config" | "exposure.svn" | "exposure.hg"
+    )
+}
+
+/// Arquivos que são credenciais por si: chaves, tokens e senhas de serviço.
+fn is_credentials_file(id: &str) -> bool {
+    matches!(
+        id,
+        "exposure.git-credentials"
+            | "exposure.aws-credentials"
+            | "exposure.npmrc"
+            | "exposure.ssh-key"
+            | "exposure.sftp-config"
+            | "exposure.sftp-config-sublime"
+            | "exposure.rails-master-key"
+            | "exposure.rails-database"
+    )
+}
+
+/// Especificação OpenAPI/Swagger publicada (todas as variantes do catálogo).
+pub fn is_api_spec(id: &str) -> bool {
+    id.starts_with("exposure.swagger") && id != "exposure.swagger-ui"
+        || id.starts_with("exposure.openapi")
+        || id.starts_with("exposure.api-docs")
+}
 
 /// Retorna a classificação de um detector. `None` para boas práticas sem fraqueza associada.
 pub fn taxonomy(detector_id: &str) -> Option<Taxonomy> {
@@ -27,12 +58,13 @@ pub fn taxonomy(detector_id: &str) -> Option<Taxonomy> {
         "headers.hsts" | "headers.hsts-strength" => t("CWE-319", A05),
         "headers.csp" | "headers.csp-strength" | "headers.csp-report-only" => t("CWE-693", A05),
         "headers.nosniff" | "headers.permissions" => t("CWE-693", A05),
-        "headers.referrer" | "disclosure.robots" => t("CWE-200", A05),
+        "headers.referrer" | "disclosure.robots" | "disclosure.bundle-routes" => t("CWE-200", A05),
+        "page.token-in-url" => t("CWE-598", A04),
         "headers.framing" => t("CWE-1021", A05),
         "headers.disclosure" | "headers.version" | "page.generator" => t("CWE-497", A05),
         "headers.internal-host" | "page.html-comment" => t("CWE-200", A05),
         "headers.debug-token" | "exposure.verbose-error" => t("CWE-209", A05),
-        "active.graphql-introspection" => t("CWE-200", A05),
+        "active.graphql-introspection" | "exposure.graphiql" => t("CWE-200", A05),
         "api.openapi-no-auth" => t("CWE-306", A07),
         "api.unauthenticated-endpoint" => t("CWE-306", A01),
         "api.excessive-data" => t("CWE-213", A01),
@@ -71,17 +103,14 @@ pub fn taxonomy(detector_id: &str) -> Option<Taxonomy> {
         "exposure.source-map" => t("CWE-540", A05),
         "exposure.source-map-secret" => t("CWE-798", A07),
         "exposure.crossdomain" => t("CWE-942", A05),
-        "exposure.swagger"
-        | "exposure.openapi"
-        | "exposure.api-docs-v2"
-        | "exposure.api-docs-v3"
-        | "exposure.swagger-ui" => t("CWE-200", A05),
+        id if is_api_spec(id) || id == "exposure.swagger-ui" => t("CWE-200", A05),
         "exposure.wp-users" => t("CWE-200", A01),
         "exposure.wp-xmlrpc" => t("CWE-307", A07),
-        id if id.starts_with("exposure.git") || id == "exposure.svn" => t("CWE-527", A05),
+        id if is_repository(id) => t("CWE-527", A05),
+        id if is_credentials_file(id) => t("CWE-538", A05),
         id if id.starts_with("exposure.backup")
             || id.ends_with("-sql")
-            || id == "exposure.wp-config-backup"
+            || id.starts_with("exposure.wp-config-backup")
             || id == "exposure.env-backup"
             || matches!(
                 id,
@@ -103,6 +132,11 @@ pub fn taxonomy(detector_id: &str) -> Option<Taxonomy> {
             t("CWE-538", A05)
         }
         id if id.starts_with("exposure.admin") => t("CWE-284", A05),
+        id if id.starts_with("exposure.") && id.ends_with("-log") => t("CWE-532", A09),
+        "exposure.package-json"
+        | "exposure.package-lock"
+        | "exposure.yarn-lock"
+        | "exposure.composer-lock" => t("CWE-200", A05),
         id if id.starts_with("exposure.") => t("CWE-489", A05),
         _ => None,
     }
@@ -115,7 +149,8 @@ pub fn category(detector_id: &str) -> &'static str {
         "page.inline-secret"
         | "page.bundle-secret"
         | "exposure.source-map-secret"
-        | "page.public-key" => "Segredos",
+        | "page.public-key"
+        | "page.token-in-url" => "Segredos",
         "transport.https" | "page.password-over-http" | "page.mixed-content" => "Transporte",
         "page.outdated-library"
         | "headers.outdated-software"
@@ -123,12 +158,8 @@ pub fn category(detector_id: &str) -> &'static str {
         | "headers.version"
         | "page.generator" => "Tecnologia",
         "active.open-redirect" => "Redirecionamento",
-        "active.graphql-introspection"
-        | "exposure.swagger"
-        | "exposure.openapi"
-        | "exposure.api-docs-v2"
-        | "exposure.api-docs-v3"
-        | "exposure.swagger-ui" => "API",
+        "active.graphql-introspection" | "exposure.swagger-ui" | "exposure.graphiql" => "API",
+        _ if is_api_spec(id) => "API",
         _ if id.starts_with("injection.") => "Injeção",
         _ if id.starts_with("xss.") => "XSS",
         _ if id.starts_with("api.") => "API",
@@ -150,18 +181,17 @@ pub fn category(detector_id: &str) -> &'static str {
 pub fn cvss(detector_id: &str) -> Option<crate::Cvss> {
     const READ_ANONYMOUS: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N";
     let id = detector_id;
-    let justification = if id.starts_with("exposure.git") || id == "exposure.svn" {
+    let justification = if is_repository(id) {
         "O repositório é lido pela rede, sem autenticação nem interação; expõe código e histórico (confidencialidade alta) sem alterar dados."
     } else if id == "exposure.env"
         || id.starts_with("exposure.env-")
         || id.starts_with("exposure.backup")
         || id.ends_with("-sql")
+        || id.starts_with("exposure.wp-config-backup")
+        || is_credentials_file(id)
         || matches!(
             id,
-            "exposure.wp-config-backup"
-                | "exposure.terraform-state"
-                | "exposure.gcp-service-account"
-                | "exposure.kubeconfig"
+            "exposure.terraform-state" | "exposure.gcp-service-account" | "exposure.kubeconfig"
         )
     {
         "O arquivo é lido pela rede, sem autenticação nem interação; esse tipo de arquivo guarda credenciais ou dados (confidencialidade alta) e a leitura não altera nada."
@@ -239,6 +269,27 @@ impl CheckStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_files_logs_and_new_detectors_are_classified_precisely() {
+        let cwe = |id: &str| taxonomy(id).map(|t| t.cwe).unwrap_or_default();
+        // .git-credentials é credencial, não repositório.
+        assert_eq!(cwe("exposure.git-credentials"), "CWE-538");
+        assert_eq!(cwe("exposure.git-head"), "CWE-527");
+        assert_eq!(cwe("exposure.rails-master-key"), "CWE-538");
+        assert_eq!(cwe("exposure.laravel-log"), "CWE-532");
+        assert_eq!(cwe("exposure.php-error-log"), "CWE-532");
+        assert_eq!(cwe("exposure.wp-config-backup-swp"), "CWE-530");
+        assert_eq!(cwe("page.token-in-url"), "CWE-598");
+        assert_eq!(category("page.token-in-url"), "Segredos");
+        assert_eq!(category("exposure.swagger-aspnet"), "API");
+        assert_eq!(category("exposure.graphiql"), "API");
+        assert_eq!(category("disclosure.bundle-routes"), "Exposição");
+        assert!(
+            cvss("exposure.npmrc").is_some() && cvss("exposure.wp-config-backup-tilde").is_some()
+        );
+        assert!(cvss("exposure.package-lock").is_none());
+    }
 
     #[test]
     fn every_classification_is_well_formed() {

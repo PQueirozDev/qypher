@@ -10,7 +10,8 @@ use crate::discovery::{self, check};
 use crate::page;
 use reqwest::{Client, Method};
 use scanner_core::{
-    CheckStatus, Endpoint, Finding, FormInfo, Inventory, LogLevel, Parameter, Scan,
+    CheckStatus, Confidence, Endpoint, Finding, FormInfo, HttpObservation, Inventory, LogLevel,
+    Parameter, Scan, Severity,
 };
 use std::collections::{BTreeSet, VecDeque};
 use tokio_util::sync::CancellationToken;
@@ -53,6 +54,60 @@ const SECRET_NAMES: [&str; 10] = [
     "token", "secret", "senha", "password", "pass", "key", "auth", "session", "code", "sig",
 ];
 
+/// Nomes de parâmetro que costumam carregar credencial: na URL, o valor fica no histórico,
+/// nos logs e no Referer.
+const CREDENTIAL_WORDS: [&str; 9] = [
+    "token", "password", "passwd", "senha", "secret", "apikey", "api_key", "api-key", "jwt",
+];
+const CREDENTIAL_NAMES: [&str; 4] = ["session", "sessionid", "session_id", "sid"];
+
+/// Extensões de arquivo estático: nunca são rotas de página ou de API.
+const STATIC_EXTENSIONS: [&str; 22] = [
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css", ".js", ".mjs", ".map",
+    ".pdf", ".zip", ".gz", ".mp4", ".webm", ".mp3", ".woff", ".woff2", ".ttf", ".eot", ".otf",
+];
+/// Pastas de arquivos do build e de mídia: não são rotas.
+const ASSET_PREFIXES: [&str; 14] = [
+    "/static/",
+    "/assets/",
+    "/_next/",
+    "/_nuxt/",
+    "/images/",
+    "/img/",
+    "/fonts/",
+    "/media/",
+    "/build/",
+    "/dist/",
+    "/favicon",
+    "/node_modules/",
+    "/__webpack",
+    "/sockjs-node",
+];
+/// Páginas internas do Next.js que aparecem no manifesto e não são rotas do site.
+const NEXT_INTERNAL: [&str; 6] = [
+    "/_app",
+    "/_error",
+    "/_document",
+    "/_middleware",
+    "/404",
+    "/500",
+];
+/// Segmentos que indicam área administrativa ou interna.
+const INTERNAL_WORDS: [&str; 11] = [
+    "admin",
+    "internal",
+    "interno",
+    "debug",
+    "staging",
+    "backoffice",
+    "painel",
+    "superadmin",
+    "management",
+    "console",
+    "dashboard-admin",
+];
+const MAX_ROUTES_PER_BUNDLE: usize = 60;
+
 /// O link pode mudar algo no site (excluir, cancelar, pagar…).
 pub(crate) fn changes_state(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
@@ -76,6 +131,211 @@ fn bare(url: &Url) -> Url {
     u.set_query(None);
     u.set_fragment(None);
     u
+}
+
+/// Literal de rota: caminho da própria origem, sem query, com cara de rota (não de arquivo).
+fn route_path(literal: &str, origin: &Url) -> Option<String> {
+    let literal = literal.trim();
+    let path = if literal.starts_with("http://") || literal.starts_with("https://") {
+        let url = Url::parse(literal).ok()?;
+        if url.origin() != origin.origin() {
+            return None;
+        }
+        url.path().to_string()
+    } else if literal.starts_with('/') && !literal.starts_with("//") {
+        literal.to_string()
+    } else {
+        return None;
+    };
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let lower = path.to_ascii_lowercase();
+    let valid = (2..=120).contains(&path.len())
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/-_.~:[]{}@%".contains(&b))
+        && path.bytes().any(|b| b.is_ascii_alphabetic())
+        && !STATIC_EXTENSIONS.iter().any(|e| lower.ends_with(e))
+        && !ASSET_PREFIXES.iter().any(|p| lower.starts_with(p))
+        && !risky(&lower);
+    valid.then(|| path.to_string())
+}
+
+/// Parâmetro de rota no caminho (`{id}`, `:id`, `[slug]`, `*`): não é um endereço real.
+pub(crate) fn has_placeholder(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains(['{', ':', '[', '*']) || lower.contains("%7b")
+}
+
+/// Caminho com cara de API mesmo fora de uma chamada (`"/api/users"`, `"/v1/me"`, `"/graphql"`).
+pub(crate) fn api_like(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower == "/api"
+        || lower.starts_with("/api/")
+        || lower.starts_with("/graphql")
+        || lower.starts_with("/rest/")
+        || lower.split('/').nth(1).is_some_and(|s| {
+            s.len() >= 2 && s.starts_with('v') && s[1..].bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// Rota que sugere área administrativa ou interna (um segmento começa com a palavra).
+pub(crate) fn internal_route(path: &str) -> bool {
+    path.to_ascii_lowercase()
+        .split('/')
+        .any(|segment| INTERNAL_WORDS.iter().any(|w| segment.starts_with(w)))
+}
+
+/// Rotas citadas num bundle JavaScript, sem rede: chamadas de API (`fetch`, `axios`,
+/// `$http`, `url:`/`baseURL:`), caminhos `/api/…`, `/v1/…` e `/graphql`, rotas de router
+/// (`path: "/…"`) e as páginas do `_buildManifest.js` do Next.js. Nada é chamado aqui.
+pub(crate) fn routes_from_bundle(source: &str, bundle: &Url) -> Vec<Endpoint> {
+    let manifest = bundle.path().ends_with("_buildManifest.js");
+    let bytes = source.as_bytes();
+    let mut out: BTreeSet<Endpoint> = BTreeSet::new();
+    let mut i = 0;
+    while i < bytes.len() && out.len() < MAX_ROUTES_PER_BUNDLE {
+        let quote = bytes[i];
+        if !matches!(quote, b'"' | b'\'' | b'`') || !matches!(bytes.get(i + 1), Some(b'/' | b'h')) {
+            i += 1;
+            continue;
+        }
+        // Literal até a aspa igual, sem escapes, sem quebra de linha e curto.
+        let start = i + 1;
+        let Some(len) = bytes[start..]
+            .iter()
+            .take(200)
+            .position(|&b| b == quote || b == b'\n' || b == b'\\')
+        else {
+            i += 1;
+            continue;
+        };
+        let end = start + len;
+        if bytes[end] != quote {
+            i = end;
+            continue;
+        }
+        let literal = &source[start..end];
+        let before = source[..i].trim_end();
+        let mut from = before.len().saturating_sub(24);
+        while !before.is_char_boundary(from) {
+            from += 1;
+        }
+        let before = before[from..].to_ascii_lowercase();
+        let after = source[end + 1..].trim_start();
+        i = end + 1;
+        if literal.contains("${") {
+            continue;
+        }
+        let Some(path) = route_path(literal, bundle) else {
+            continue;
+        };
+        let call = |name: &str| {
+            before.ends_with(&format!(".{name}(")) || before.ends_with(&format!("axios.{name}("))
+        };
+        let method = ["get", "post", "put", "patch", "delete"]
+            .into_iter()
+            .find(|m| call(m))
+            .map(|m| m.to_ascii_uppercase());
+        let api_call = before.ends_with("fetch(")
+            || before.ends_with("axios(")
+            || before.ends_with("url:")
+            || before.ends_with("baseurl:")
+            || before.ends_with("url=")
+            || method.is_some();
+        let router = before.ends_with("path:") || before.ends_with("to:");
+        let page = manifest && after.starts_with(':') && !NEXT_INTERNAL.contains(&path.as_str());
+        if !(api_call || router || page || api_like(&path)) {
+            continue;
+        }
+        let Ok(url) = bundle.join(&path) else {
+            continue;
+        };
+        out.insert(Endpoint {
+            method: method.unwrap_or_else(|| "GET".into()),
+            url: url.to_string(),
+        });
+    }
+    out.into_iter().collect()
+}
+
+/// Acrescenta endpoints ao inventário, sem repetir e dentro do limite.
+pub(crate) fn add_endpoints(inventory: &mut Inventory, found: Vec<Endpoint>) {
+    let mut endpoints: BTreeSet<Endpoint> = inventory.endpoints.drain(..).collect();
+    endpoints.extend(found);
+    inventory.endpoints = endpoints.into_iter().take(MAX_ENDPOINTS).collect();
+}
+
+/// Parâmetro com nome de credencial (o valor nunca é lido aqui).
+fn credential_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    CREDENTIAL_WORDS.iter().any(|w| lower.contains(w)) || CREDENTIAL_NAMES.contains(&lower.as_str())
+}
+
+/// Credenciais que viajam na URL: links com parâmetro de credencial e formulários de senha
+/// enviados por GET. Só nomes e caminhos; nenhum valor.
+pub(crate) fn credentials_in_url(inventory: &Inventory) -> Option<Finding> {
+    let path = |url: &str| {
+        Url::parse(url)
+            .map(|u| u.path().to_string())
+            .unwrap_or_else(|_| url.to_string())
+    };
+    let links: Vec<(String, String)> = inventory
+        .parameters
+        .iter()
+        .filter(|p| p.source == "query" && credential_name(&p.name))
+        .map(|p| (p.name.clone(), p.endpoint.clone()))
+        .collect();
+    let forms: Vec<&FormInfo> = inventory
+        .forms
+        .iter()
+        .filter(|f| f.password && f.method == "GET")
+        .collect();
+    let location = forms
+        .first()
+        .map(|f| f.page.clone())
+        .or_else(|| links.first().map(|(_, e)| e.clone()))?;
+    let mut parts = vec![];
+    if !forms.is_empty() {
+        let pages: Vec<String> = forms.iter().take(5).map(|f| path(&f.page)).collect();
+        parts.push(format!(
+            "formulário com campo de senha enviado por GET em {}",
+            pages.join(", ")
+        ));
+    }
+    if !links.is_empty() {
+        let shown: Vec<String> = links
+            .iter()
+            .take(8)
+            .map(|(name, endpoint)| {
+                format!("{} ({})", scanner_core::clean(name, 40), path(endpoint))
+            })
+            .collect();
+        parts.push(format!(
+            "links com parâmetro de credencial: {}",
+            shown.join(", ")
+        ));
+    }
+    let mut f = Finding::at(
+        "page.token-in-url",
+        &location,
+        "Credencial enviada na URL",
+        if forms.is_empty() {
+            Severity::Low
+        } else {
+            Severity::Medium
+        },
+        &format!("{}. Valores não lidos nem guardados.", parts.join("; ")),
+        "O que vai na URL fica no histórico do navegador, nos logs do servidor, de proxies e de ferramentas de análise, e vaza no cabeçalho Referer para outros sites.",
+        "Envie senhas e tokens no corpo de um POST ou em cabeçalho (Authorization). Para links mágicos ou de redefinição, use token de uso único com validade curta.",
+        "CWE-598 Uso de GET com informação sensível — https://cwe.mitre.org/data/definitions/598.html",
+    );
+    f.confidence = if forms.is_empty() {
+        Confidence::Tentative
+    } else {
+        Confidence::Firm
+    };
+    f.explanation = "Credenciais na URL são copiadas para lugares que ninguém protege como senha: histórico, logs, favoritos e o Referer enviado a terceiros.".into();
+    Some(f)
 }
 
 /// O que se aprende de uma página HTML, sem rede.
@@ -263,6 +523,7 @@ fn repeated(existing: &[Finding], f: &Finding) -> bool {
 /// achados nas outras páginas, para a análise de bundles.
 pub(crate) async fn crawl(
     scan: &mut Scan,
+    mut known_cookies: BTreeSet<String>,
     start: &Url,
     start_body: &str,
     client: &Client,
@@ -304,6 +565,30 @@ pub(crate) async fn crawl(
         else {
             continue;
         };
+        // Cookies que nascem em outras páginas (login, área logada) também são avaliados.
+        let (headers, mut cookies) = crate::header_facts(response.headers());
+        cookies.retain(|c| known_cookies.insert(c.name.clone()));
+        if !cookies.is_empty() {
+            let observation = HttpObservation {
+                url: target.to_string(),
+                status: response.status().as_u16(),
+                elapsed_ms: 0,
+                headers,
+                cookies,
+                tls: None,
+                tls_probe: None,
+            };
+            for check in crate::detectors::analyze(&observation)
+                .into_iter()
+                .filter(|c| c.detector_id.starts_with("cookies."))
+            {
+                for finding in check.findings {
+                    if !repeated(&scan.findings, &finding) {
+                        scan.findings.push(finding);
+                    }
+                }
+            }
+        }
         let html = response.status().is_success()
             && response
                 .headers()
@@ -322,6 +607,7 @@ pub(crate) async fn crawl(
         let body = String::from_utf8_lossy(&body.bytes);
         let found = facts(&body, &target);
         merge(&mut scan.inventory, &target, &found);
+        crate::tech::remember(scan, crate::tech::from_scripts(&body, &target));
         for finding in page::analyze(&body, &target) {
             if !repeated(&scan.findings, &finding) {
                 scan.findings.push(finding);
@@ -329,6 +615,9 @@ pub(crate) async fn crawl(
         }
         scripts.extend(page::same_origin_scripts(&body, &target));
         enqueue(&mut queue, &found.links, depth + 1);
+    }
+    if let Some(f) = credentials_in_url(&scan.inventory) {
+        scan.findings.push(f);
     }
     let left = queue.len();
     let pages = scan.inventory.pages.len();
@@ -364,6 +653,87 @@ pub(crate) async fn crawl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_routes_come_from_calls_routers_and_the_next_manifest() {
+        let bundle = Url::parse("https://site.example/assets/app.js").unwrap();
+        let js = r#"fetch("/api/users/me");axios.post('/api/pedidos',d);x={url:"/v1/profile"};
+            r=[{path:"/admin/usuarios"}];fetch(`${base}/api/segredo`);fetch("https://outro.example/api/x");
+            fetch("https://site.example/api/v2/me");a="/static/logo.png";b="/sobre";c="/api/delete-user";
+            re="/\d+/";axios.get("/api/users/:id")"#;
+        let routes = routes_from_bundle(js, &bundle);
+        let has = |m: &str, p: &str| {
+            routes
+                .iter()
+                .any(|e| e.method == m && e.url == format!("https://site.example{p}"))
+        };
+        assert!(has("GET", "/api/users/me"), "{routes:?}");
+        assert!(has("POST", "/api/pedidos"), "{routes:?}");
+        assert!(has("GET", "/v1/profile"), "{routes:?}");
+        assert!(has("GET", "/admin/usuarios"), "{routes:?}");
+        assert!(has("GET", "/api/v2/me"), "{routes:?}");
+        assert!(has("GET", "/api/users/:id"), "{routes:?}");
+        for absent in [
+            "segredo",
+            "outro.example",
+            "logo.png",
+            "/sobre",
+            "delete-user",
+            "\\d",
+        ] {
+            assert!(
+                !routes.iter().any(|e| e.url.contains(absent)),
+                "{absent}: {routes:?}"
+            );
+        }
+        let manifest =
+            Url::parse("https://site.example/_next/static/abc/_buildManifest.js").unwrap();
+        let js = r#"self.__BUILD_MANIFEST={__rewrites:{},"/":["a.js"],"/painel/relatorios":["b.js"],"/_app":["c.js"],sortedPages:["/","/_app"]}"#;
+        // Texto multibyte logo antes do literal não pode quebrar a leitura.
+        assert!(
+            !routes_from_bundle("const título = 'ação'; fetch(\"/api/x\")", &bundle).is_empty()
+        );
+        let routes = routes_from_bundle(js, &manifest);
+        assert!(
+            routes.iter().any(|e| e.url.ends_with("/painel/relatorios")),
+            "{routes:?}"
+        );
+        assert!(
+            !routes.iter().any(|e| e.url.ends_with("/_app")),
+            "{routes:?}"
+        );
+        assert!(internal_route("/painel/relatorios") && !internal_route("/produtos"));
+        assert!(has_placeholder("/api/users/:id") && has_placeholder("/api/users/%7Bid%7D"));
+        assert!(api_like("/v2/me") && api_like("/api") && !api_like("/vendas"));
+    }
+
+    #[test]
+    fn credentials_in_urls_report_names_never_values() {
+        let mut inv = Inventory::default();
+        inv.parameters.push(Parameter {
+            name: "token".into(),
+            method: "GET".into(),
+            endpoint: "https://site.example/app/conta".into(),
+            source: "query".into(),
+            sample: "abc123".into(),
+        });
+        let f = credentials_in_url(&inv).unwrap();
+        assert_eq!(f.severity, Severity::Low);
+        assert_eq!(f.confidence, Confidence::Tentative);
+        assert!(f.evidence.contains("token (/app/conta)") && !f.evidence.contains("abc123"));
+        inv.forms.push(FormInfo {
+            page: "https://site.example/login".into(),
+            method: "GET".into(),
+            action: "https://site.example/entrar".into(),
+            fields: vec!["usuario".into(), "senha (senha)".into()],
+            password: true,
+        });
+        let f = credentials_in_url(&inv).unwrap();
+        assert_eq!(f.severity, Severity::Medium);
+        assert_eq!(f.confidence, Confidence::Firm);
+        assert_eq!(f.category, "Segredos");
+        assert!(credentials_in_url(&Inventory::default()).is_none());
+    }
 
     fn page() -> Url {
         Url::parse("https://site.example/app/").unwrap()

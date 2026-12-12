@@ -219,6 +219,12 @@ pub fn catalog() -> Vec<Exposure> {
             matches: sql_dump, impact: backup, fix: backup_fix },
         Exposure { slug: "wp-config-backup", path: "/wp-config.php.bak".into(), title: "Backup do wp-config.php acessível", severity: Severity::High,
             matches: |b| { let t = text(b); t.contains("<?php") && t.contains("db_password") }, impact: backup, fix: backup_fix },
+        Exposure { slug: "wp-config-backup-tilde", path: "/wp-config.php~".into(), title: "Backup do wp-config.php acessível", severity: Severity::High,
+            matches: |b| { let t = text(b); t.contains("<?php") && t.contains("db_password") }, impact: backup, fix: backup_fix },
+        Exposure { slug: "wp-config-backup-save", path: "/wp-config.php.save".into(), title: "Backup do wp-config.php acessível", severity: Severity::High,
+            matches: |b| { let t = text(b); t.contains("<?php") && t.contains("db_password") }, impact: backup, fix: backup_fix },
+        Exposure { slug: "wp-config-backup-swp", path: "/.wp-config.php.swp".into(), title: "Arquivo de troca do editor com o wp-config.php acessível", severity: Severity::High,
+            matches: |b| { let t = text(b); t.starts_with("b0vim") && t.contains("db_password") }, impact: backup, fix: backup_fix },
         Exposure { slug: "phpinfo", path: "/phpinfo.php".into(), title: "Página phpinfo() pública", severity: Severity::Medium,
             matches: |b| { let t = text(b); t.contains("phpinfo()") || (t.contains("php version") && t.contains("configure command")) }, impact: debug, fix: "Apague o arquivo do servidor." },
         Exposure { slug: "php-info", path: "/info.php".into(), title: "Página phpinfo() pública", severity: Severity::Medium,
@@ -259,6 +265,15 @@ pub fn catalog() -> Vec<Exposure> {
             impact: secret, fix: secret_fix },
         Exposure { slug: "ssh-key", path: "/id_rsa".into(), title: "Chave privada SSH exposta", severity: Severity::High,
             matches: |b| { let t = text(b); t.contains("-----begin") && t.contains("private key-----") }, impact: secret, fix: secret_fix },
+        Exposure { slug: "rails-master-key", path: "/config/master.key".into(), title: "Chave mestra do Rails exposta (master.key)", severity: Severity::High,
+            matches: |b| { let t = String::from_utf8_lossy(b); let t = t.trim(); t.len() == 32 && t.bytes().all(|c| c.is_ascii_hexdigit()) },
+            impact: "A master.key decifra o credentials.yml.enc do Rails, onde ficam senhas de banco, chaves de API e o secret_key_base que assina as sessões.",
+            fix: secret_fix },
+        Exposure { slug: "rails-database", path: "/config/database.yml".into(), title: "database.yml com credenciais de banco acessível", severity: Severity::High,
+            matches: |b| !is_html(b) && { let t = text(b); t.contains("adapter:") && t.contains("password:") }, impact: secret, fix: secret_fix },
+        Exposure { slug: "sftp-config-sublime", path: "/sftp-config.json".into(), title: "Configuração de SFTP com credenciais exposta", severity: Severity::High,
+            matches: |b| !is_html(b) && { let t = text(b); t.contains("\"host\"") && (t.contains("\"password\"") || t.contains("\"ssh_key_file\"")) && (t.contains("\"remote_path\"") || t.contains("\"type\"")) },
+            impact: secret, fix: secret_fix },
         Exposure { slug: "sftp-config", path: "/.vscode/sftp.json".into(), title: "Configuração de SFTP com credenciais exposta", severity: Severity::High,
             matches: |b| !is_html(b) && { let t = text(b); t.contains("\"host\"") && (t.contains("\"password\"") || t.contains("\"privatekeypath\"") || t.contains("\"passphrase\"")) },
             impact: secret, fix: secret_fix },
@@ -280,6 +295,18 @@ pub fn catalog() -> Vec<Exposure> {
             matches: |b| !is_html(b) && text(b).contains("\"dependencies\""),
             impact: "Lista as dependências e versões exatas do projeto, o que facilita procurar falhas públicas aplicáveis.",
             fix: "Sirva apenas a pasta de build; não publique a raiz do projeto." },
+        Exposure { slug: "package-lock", path: "/package-lock.json".into(), title: "Lockfile do npm acessível", severity: Severity::Low,
+            matches: |b| !is_html(b) && text(b).contains("\"lockfileversion\""),
+            impact: "Lista as dependências e versões exatas do projeto, o que facilita procurar falhas públicas aplicáveis.",
+            fix: "Sirva apenas a pasta de build; não publique a raiz do projeto." },
+        Exposure { slug: "yarn-lock", path: "/yarn.lock".into(), title: "Lockfile do Yarn acessível", severity: Severity::Low,
+            matches: |b| !is_html(b) && { let t = text(b); t.contains("# yarn lockfile v1") || (t.contains("__metadata:") && t.contains("resolution:")) },
+            impact: "Lista as dependências e versões exatas do projeto, o que facilita procurar falhas públicas aplicáveis.",
+            fix: "Sirva apenas a pasta de build; não publique a raiz do projeto." },
+        Exposure { slug: "composer-lock", path: "/composer.lock".into(), title: "Lockfile do Composer acessível", severity: Severity::Low,
+            matches: |b| !is_html(b) && { let t = text(b); t.contains("\"content-hash\"") && t.contains("\"packages\"") },
+            impact: "Lista as dependências e versões exatas do projeto, o que facilita procurar falhas públicas aplicáveis.",
+            fix: "Sirva apenas a pasta de build; não publique a raiz do projeto." },
         Exposure { slug: "hg", path: "/.hg/requires".into(), title: "Repositório Mercurial exposto", severity: Severity::Medium,
             matches: |b| !is_html(b) && { let t = text(b); t.contains("revlogv1") || t.contains("fncache") || t.contains("dotencode") }, impact: git, fix: git_fix },
         // Logs e diagnóstico
@@ -287,6 +314,22 @@ pub fn catalog() -> Vec<Exposure> {
             matches: |b| !is_html(b) && { let t = text(b); t.contains("local.error") || t.contains("production.error") || t.contains("[stacktrace]") },
             impact: "Logs de aplicação guardam rastros de pilha, consultas SQL, e-mails, tokens e dados de usuários.",
             fix: "Bloqueie o acesso à pasta storage e sirva somente a pasta public." },
+        Exposure { slug: "npm-debug-log", path: "/npm-debug.log".into(), title: "Log de erro do npm acessível", severity: Severity::Low,
+            matches: |b| !is_html(b) && { let t = text(b); t.contains("verbose cli") || t.contains("npm err!") },
+            impact: "O log mostra caminhos da máquina de build, versões e às vezes variáveis de ambiente e endereços de registro com token.",
+            fix: "Apague o arquivo e configure o servidor para gravar logs fora da pasta pública; bloqueie o acesso a arquivos .log." },
+        Exposure { slug: "yarn-error-log", path: "/yarn-error.log".into(), title: "Log de erro do Yarn acessível", severity: Severity::Low,
+            matches: |b| !is_html(b) && { let t = text(b); t.contains("yarn version:") && t.contains("node version:") },
+            impact: "O log mostra caminhos da máquina de build, versões e às vezes variáveis de ambiente e endereços de registro com token.",
+            fix: "Apague o arquivo e configure o servidor para gravar logs fora da pasta pública; bloqueie o acesso a arquivos .log." },
+        Exposure { slug: "php-error-log", path: "/error_log".into(), title: "Log de erros do PHP acessível", severity: Severity::Medium,
+            matches: |b| !is_html(b) && { let t = text(b); t.contains("php warning:") || t.contains("php fatal error:") || t.contains("php parse error:") || t.contains("php notice:") },
+            impact: "O log revela caminhos do servidor, consultas e erros que ajudam a montar um ataque, e às vezes dados de usuários.",
+            fix: "Apague o arquivo e configure o servidor para gravar logs fora da pasta pública; bloqueie o acesso a arquivos .log." },
+        Exposure { slug: "debug-log", path: "/debug.log".into(), title: "Log de depuração acessível", severity: Severity::Low,
+            matches: |b| !is_html(b) && { let t = text(b); t.lines().count() >= 3 && (t.contains("php warning") || t.contains("php notice") || t.contains("traceback (most recent call last)") || t.contains("stack trace:") || t.contains("[debug]")) },
+            impact: "Logs de depuração guardam rastros de pilha, caminhos do servidor e às vezes tokens e dados de usuários.",
+            fix: "Apague o arquivo e configure o servidor para gravar logs fora da pasta pública; bloqueie o acesso a arquivos .log." },
         Exposure { slug: "wp-debug-log", path: "/wp-content/debug.log".into(), title: "Log de depuração do WordPress acessível", severity: Severity::Medium,
             matches: |b| !is_html(b) && { let t = text(b); t.contains("php notice") || t.contains("php warning") || t.contains("php fatal error") },
             impact: "O log revela caminhos do servidor, plugins instalados e erros que ajudam a montar um ataque.",
@@ -357,6 +400,19 @@ pub fn catalog() -> Vec<Exposure> {
             matches: |b| { let t = text(b); t.contains("swagger-ui") && t.contains("<title>swagger ui") },
             impact: "A interface lista e permite chamar os endpoints da API direto do navegador.",
             fix: "Confirme se a documentação deveria ser pública; se não, proteja por autenticação." },
+        Exposure { slug: "swagger-aspnet", path: "/swagger/v1/swagger.json".into(), title: "Especificação da API publicada", severity: Severity::Info, matches: api_spec,
+            impact: "A especificação lista todos os endpoints e parâmetros. É intencional em APIs públicas, mas revela superfície interna em APIs privadas.",
+            fix: "Confirme se a documentação deveria ser pública; se não, proteja por autenticação." },
+        Exposure { slug: "api-docs", path: "/api-docs".into(), title: "Especificação da API publicada", severity: Severity::Info, matches: api_spec,
+            impact: "A especificação lista todos os endpoints e parâmetros. É intencional em APIs públicas, mas revela superfície interna em APIs privadas.",
+            fix: "Confirme se a documentação deveria ser pública; se não, proteja por autenticação." },
+        Exposure { slug: "swagger-api", path: "/api/swagger.json".into(), title: "Especificação da API publicada", severity: Severity::Info, matches: api_spec,
+            impact: "A especificação lista todos os endpoints e parâmetros. É intencional em APIs públicas, mas revela superfície interna em APIs privadas.",
+            fix: "Confirme se a documentação deveria ser pública; se não, proteja por autenticação." },
+        Exposure { slug: "graphiql", path: "/graphiql".into(), title: "GraphiQL (IDE do GraphQL) público", severity: Severity::Low,
+            matches: |b| { let t = text(b); t.contains("graphiql") && (t.contains("<title>graphiql") || t.contains("graphiql.min.js") || t.contains("graphiql.min.css") || t.contains("graphiql.css")) },
+            impact: "A IDE permite montar e enviar consultas à API GraphQL direto do navegador e costuma vir junto com a introspecção do esquema.",
+            fix: "Desative a IDE em produção ou exija autenticação para ela." },
         Exposure { slug: "prometheus-metrics", path: "/metrics".into(), title: "Métricas Prometheus públicas", severity: Severity::Medium,
             matches: |b| !is_html(b) && { let t = text(b); t.contains("# help ") && t.contains("# type ") }, impact: debug, fix: debug_fix },
         Exposure { slug: "go-expvar", path: "/debug/vars".into(), title: "Variáveis de depuração do Go (expvar) públicas", severity: Severity::Medium,
@@ -591,7 +647,7 @@ pub(crate) async fn dispatch(
         return Ok(None);
     }
     crate::throttle::wait_turn(scan, cancel).await?;
-    scan.request_count += 1;
+    scan.add_requests(1);
     let result = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("cancelled".into()),
@@ -745,7 +801,7 @@ async fn fetch_concurrent(
 
 /// Requisições dos testes ativos: duas reflexões de CORS, OPTIONS, TRACE e a introspecção
 /// GraphQL em dois caminhos.
-const ACTIVE_REQUESTS: usize = 6;
+const ACTIVE_REQUESTS: usize = 10;
 
 /// Caminhos onde a introspecção GraphQL é testada (dentro do prefixo autorizado).
 const GRAPHQL_PATHS: [&str; 2] = ["/graphql", "/api/graphql"];
@@ -852,7 +908,7 @@ pub(crate) async fn exposures(
         }
     }
     // Busca os caminhos planejados com concorrência limitada (gentil com o alvo).
-    scan.request_count = scan.request_count.saturating_add(planned.len() as u16);
+    scan.add_requests(planned.len().min(u16::MAX as usize) as u16);
     // Respeita uma pausa pedida antes (429 na página inicial, por exemplo).
     crate::throttle::wait_turn(scan, cancel).await?;
     let (results, throttled) = fetch_concurrent(client, cancel, &planned).await?;
@@ -952,6 +1008,7 @@ pub(crate) async fn exposures(
     }
     progress(scan);
     probes::directory_listings(scan, base, client, cancel).await?;
+    firebase_hosting(scan, base, client, hints, cancel).await?;
     // Cada bundle pode precisar de um pedido para o source map: o teto de bundles é metade do
     // que sobrou depois de guardar as sondas finais (robots/sitemap/security.txt e ativos).
     let after = LATE_REQUESTS
@@ -963,6 +1020,8 @@ pub(crate) async fn exposures(
         };
     let left = scan.config.max_requests.saturating_sub(scan.request_count) as usize;
     let cap = (left.saturating_sub(after) / 2).min(probes::MAX_BUNDLES);
+    scan.set_phase(Phase::Bundles);
+    progress(scan);
     let bundles = probes::script_bundles(scan, scripts, base, cap, hints, client, cancel).await?;
     probes::source_maps(scan, &bundles, client, cancel).await?;
     progress(scan);
@@ -1287,6 +1346,124 @@ pub async fn open_redirect(
     Ok(())
 }
 
+/// Firebase Hosting publica a configuração do projeto em `/__/firebase/init.json` (é pública
+/// por desenho). Os endereços do banco e do Storage entram nas pistas de back-end, para o aviso
+/// de back-end detectado; testar as regras continua exigindo `--allow-host`.
+async fn firebase_hosting(
+    scan: &mut Scan,
+    base: &Url,
+    client: &Client,
+    hints: &mut crate::backends::Hints,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    const ID: &str = "backend.firebase-hosting";
+    let Some(target) = scoped(base, &scan.config, "/__/firebase/init.json") else {
+        return Ok(());
+    };
+    let Some(response) = send(scan, client, cancel, ID, Method::GET, &target, None).await? else {
+        return Ok(());
+    };
+    let status = response.status().as_u16();
+    let Some(body) = read_for_check(scan, ID, &target, response, 64 * 1024, cancel).await? else {
+        return Ok(());
+    };
+    let config = (status == 200 && !is_html(&body.bytes))
+        .then(|| serde_json::from_slice::<serde_json::Value>(&body.bytes).ok())
+        .flatten()
+        .filter(|v| v.get("projectId").and_then(|p| p.as_str()).is_some());
+    let reason = match &config {
+        Some(_) => {
+            hints.collect(&String::from_utf8_lossy(&body.bytes));
+            "Configuração pública do Firebase Hosting lida; banco e Storage do projeto entram no aviso de back-end."
+        }
+        None => "Sem configuração do Firebase Hosting neste endereço.",
+    };
+    scan.checks
+        .push(check(ID, &target, CheckStatus::Passed, reason, None));
+    Ok(())
+}
+
+/// Endpoints de API do inventário que podem receber um GET de teste: da própria origem e do
+/// prefixo, sem parâmetro de rota (`{id}`, `:id`, `[id]`) e sem palavras de mudança de estado.
+pub(crate) fn api_endpoints(scan: &Scan, root: &Url) -> Vec<Url> {
+    let mut seen = std::collections::BTreeSet::from([root.path().to_string()]);
+    scan.inventory
+        .endpoints
+        .iter()
+        .filter(|e| e.method == "GET")
+        .filter_map(|e| Url::parse(&e.url).ok())
+        .filter(|u| {
+            let path = u.path();
+            (path.contains("/api") || crate::crawl::api_like(path))
+                && !crate::crawl::has_placeholder(path)
+                && !crate::crawl::risky(path)
+                && scan.config.check_url(u).is_ok()
+                && seen.insert(path.to_string())
+        })
+        .collect()
+}
+
+/// Um pedido GET com `Origin` de teste. Devolve se a origem foi refletida.
+async fn cors_reflection(
+    scan: &mut Scan,
+    client: &Client,
+    cancel: &CancellationToken,
+    id: &str,
+    target: &Url,
+    origin: &str,
+) -> Result<bool, String> {
+    let mut reflected_any = false;
+    if let Some(response) =
+        send(scan, client, cancel, id, Method::GET, target, Some(origin)).await?
+    {
+        let header = |n: &str| {
+            response
+                .headers()
+                .get(n)
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.trim().to_string())
+        };
+        let reflected = header("access-control-allow-origin").is_some_and(|v| v == origin);
+        reflected_any = reflected;
+        let credentials = header("access-control-allow-credentials")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        if reflected {
+            let mut f = Finding::at(id, target.as_str(),
+                if origin == "null" { "CORS confia na origem null" } else { "CORS reflete qualquer origem" },
+                if credentials { Severity::Medium } else { Severity::Low },
+                &format!("Pedido com Origin: {origin} recebeu Access-Control-Allow-Origin: {origin}{}.",
+                    if credentials { " e Access-Control-Allow-Credentials: true" } else { "" }),
+                if credentials {
+                    "A resposta aceita a origem de teste e credenciais. Se houver dados sensíveis autenticados e o navegador enviar a sessão, pode haver leitura por outra origem. Este teste não usou contas nem comprovou acesso a dados privados."
+                } else {
+                    "A resposta aceita leitura por essa origem sem credenciais. O risco depende de haver conteúdo que não deva ser público; a reflexão isolada não comprova exploração."
+                },
+                "Compare o Origin recebido com uma allowlist fixa no servidor, nunca devolva o valor recebido, não aceite null e envie Vary: Origin.",
+                CORS_REF);
+            f.confidence = scanner_core::Confidence::Firm;
+            f.classification = "configuration".into();
+            f.detector_version = "1.0.1".into();
+            scan.findings.push(f.clone());
+            scan.checks.push(check(
+                id,
+                target,
+                CheckStatus::Finding,
+                "Origem de teste refletida.",
+                Some(f),
+            ));
+        } else {
+            scan.checks.push(check(
+                id,
+                target,
+                CheckStatus::Passed,
+                "Origem de teste não foi refletida.",
+                None,
+            ));
+        }
+    }
+    Ok(reflected_any)
+}
+
 pub async fn active(
     scan: &mut Scan,
     url: &Url,
@@ -1299,57 +1476,26 @@ pub async fn active(
         LogLevel::Info,
     );
 
-    // 1. Reflexão de origem arbitrária.
+    // 1. Reflexão de origem arbitrária: na raiz e em até 3 endpoints de API do inventário
+    // (só GET, com o cabeçalho Origin de teste). Um achado de API basta.
     for (id, origin) in [
         ("active.cors-reflection", PROBE_ORIGIN),
         ("active.cors-null", "null"),
     ] {
-        if let Some(response) =
-            send(scan, client, cancel, id, Method::GET, url, Some(origin)).await?
+        cors_reflection(scan, client, cancel, id, url, origin).await?;
+    }
+    for target in api_endpoints(scan, url).into_iter().take(3) {
+        if cors_reflection(
+            scan,
+            client,
+            cancel,
+            "active.cors-reflection",
+            &target,
+            PROBE_ORIGIN,
+        )
+        .await?
         {
-            let header = |n: &str| {
-                response
-                    .headers()
-                    .get(n)
-                    .and_then(|v| v.to_str().ok())
-                    .map(|v| v.trim().to_string())
-            };
-            let reflected = header("access-control-allow-origin").is_some_and(|v| v == origin);
-            let credentials = header("access-control-allow-credentials")
-                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-            if reflected {
-                let mut f = Finding::at(id, url.as_str(),
-                    if origin == "null" { "CORS confia na origem null" } else { "CORS reflete qualquer origem" },
-                    if credentials { Severity::Medium } else { Severity::Low },
-                    &format!("Pedido com Origin: {origin} recebeu Access-Control-Allow-Origin: {origin}{}.",
-                        if credentials { " e Access-Control-Allow-Credentials: true" } else { "" }),
-                    if credentials {
-                        "A resposta aceita a origem de teste e credenciais. Se houver dados sensíveis autenticados e o navegador enviar a sessão, pode haver leitura por outra origem. Este teste não usou contas nem comprovou acesso a dados privados."
-                    } else {
-                        "A resposta aceita leitura por essa origem sem credenciais. O risco depende de haver conteúdo que não deva ser público; a reflexão isolada não comprova exploração."
-                    },
-                    "Compare o Origin recebido com uma allowlist fixa no servidor, nunca devolva o valor recebido, não aceite null e envie Vary: Origin.",
-                    CORS_REF);
-                f.confidence = scanner_core::Confidence::Firm;
-                f.classification = "configuration".into();
-                f.detector_version = "1.0.1".into();
-                scan.findings.push(f.clone());
-                scan.checks.push(check(
-                    id,
-                    url,
-                    CheckStatus::Finding,
-                    "Origem de teste refletida.",
-                    Some(f),
-                ));
-            } else {
-                scan.checks.push(check(
-                    id,
-                    url,
-                    CheckStatus::Passed,
-                    "Origem de teste não foi refletida.",
-                    None,
-                ));
-            }
+            break;
         }
     }
 
@@ -1423,10 +1569,25 @@ pub async fn active(
 
     // 4. Introspecção GraphQL: um POST de leitura com a consulta mínima do esquema.
     let id = "active.graphql-introspection";
-    for path in GRAPHQL_PATHS {
-        let Some(target) = scoped(url, &scan.config, path) else {
-            continue;
-        };
+    // Caminhos fixos e, no máximo, um caminho GraphQL a mais achado nos bundles.
+    let mut graphql: Vec<Url> = GRAPHQL_PATHS
+        .iter()
+        .filter_map(|p| scoped(url, &scan.config, p))
+        .collect();
+    if let Some(found) = scan
+        .inventory
+        .endpoints
+        .iter()
+        .filter_map(|e| Url::parse(&e.url).ok())
+        .find(|u| {
+            u.path().ends_with("/graphql")
+                && scan.config.check_url(u).is_ok()
+                && !graphql.iter().any(|g| g.path() == u.path())
+        })
+    {
+        graphql.push(found);
+    }
+    for target in graphql {
         let Some(response) =
             send_json(scan, client, cancel, id, &target, INTROSPECTION_QUERY).await?
         else {
@@ -1782,6 +1943,64 @@ Connection: close
             "respeitou o Retry-After"
         );
         assert_eq!(served.load(Ordering::SeqCst), 6, "sem repetir pedidos");
+    }
+
+    #[test]
+    fn new_catalog_signatures_match_real_files_and_not_html() {
+        let c = catalog();
+        let matches = |slug: &str, body: &[u8]| {
+            let e = c
+                .iter()
+                .find(|e| e.slug == slug)
+                .unwrap_or_else(|| panic!("{slug}"));
+            (e.matches)(body)
+        };
+        let html = b"<!doctype html><html><body>password: adapter: \"lockfileVersion\" db_password</body></html>";
+        for (slug, body) in [
+            (
+                "rails-master-key",
+                &b"0123456789abcdef0123456789abcdef\n"[..],
+            ),
+            (
+                "rails-database",
+                b"production:\n  adapter: postgresql\n  password: x\n",
+            ),
+            (
+                "sftp-config-sublime",
+                b"{\"type\": \"sftp\", \"host\": \"h\", \"password\": \"x\"}",
+            ),
+            (
+                "package-lock",
+                b"{\"name\": \"app\", \"lockfileVersion\": 3}",
+            ),
+            (
+                "yarn-lock",
+                b"# yarn lockfile v1\n\nreact@^18:\n  version \"18.2.0\"\n",
+            ),
+            (
+                "composer-lock",
+                b"{\"content-hash\": \"abc\", \"packages\": []}",
+            ),
+            (
+                "php-error-log",
+                b"[01-Jan-2026] PHP Warning:  include(): failed in /var/www/x.php",
+            ),
+            (
+                "wp-config-backup-swp",
+                b"b0VIM 8.2\x00\x00define('DB_PASSWORD', 'x');",
+            ),
+            ("swagger-aspnet", b"{\"openapi\": \"3.0.1\", \"paths\": {}}"),
+        ] {
+            assert!(matches(slug, body), "{slug} deveria casar");
+            assert!(!matches(slug, html), "{slug} não deveria casar com HTML");
+        }
+        assert!(!matches(
+            "rails-master-key",
+            b"not a key at all, just text...."
+        ));
+        assert!(scanner_core::taxonomy::is_api_spec(
+            "exposure.swagger-aspnet"
+        ));
     }
 
     #[test]

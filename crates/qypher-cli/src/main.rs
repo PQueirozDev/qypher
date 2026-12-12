@@ -377,6 +377,13 @@ fn tips(args: &ScanArgs, scan: &Scan) -> Vec<String> {
             "Relatório completo, com explicações: --html relatorio.html".into()
         });
     }
+    if args.deep && !scan.findings.is_empty() {
+        tips.push(if interactive {
+            "/triagem <n> falso-positivo marca um alarme falso · /inventario lista páginas, APIs e tecnologias".into()
+        } else {
+            "Alarme falso? qypher triagem <ID> falso-positivo tira o achado das contagens".into()
+        });
+    }
     if let Some(json) = args.json.as_deref().filter(|j| *j != "-") {
         tips.push(format!(
             "Depois de corrigir, audite de novo com --json e compare: qypher diff {json} novo.json"

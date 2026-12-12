@@ -17,12 +17,6 @@ use url::Url;
 const SPEC_LIMIT: usize = 2 * 1024 * 1024;
 const RESPONSE_LIMIT: usize = 64 * 1024;
 const MAX_PROBES: usize = 8;
-const SPEC_IDS: [&str; 4] = [
-    "exposure.swagger",
-    "exposure.openapi",
-    "exposure.api-docs-v2",
-    "exposure.api-docs-v3",
-];
 const OWASP_API: &str =
     "OWASP API Security Top 10 — https://owasp.org/API-Security/editions/2023/en/0x11-t10/";
 
@@ -187,7 +181,7 @@ pub(crate) async fn assess(
     if let Some(spec_url) = scan
         .findings
         .iter()
-        .find(|f| SPEC_IDS.contains(&f.detector_id.as_str()))
+        .find(|f| scanner_core::taxonomy::is_api_spec(&f.detector_id))
         .and_then(|f| Url::parse(&f.location).ok())
     {
         if let Some(facts) = read_spec(scan, &spec_url, client, cancel).await? {
@@ -224,13 +218,10 @@ pub(crate) async fn assess(
             }
         }
     }
-    for endpoint in &scan.inventory.endpoints {
-        if endpoint.method == "GET" && !endpoint.url.contains('{') {
-            if let Ok(url) = Url::parse(&endpoint.url) {
-                if url.path().contains("/api") && looks_protected(url.path()) {
-                    candidates.push(url);
-                }
-            }
+    // Rotas do inventário (links, formulários e chamadas lidas nos bundles) com cara de API.
+    for url in crate::discovery::api_endpoints(scan, base) {
+        if looks_protected(url.path()) {
+            candidates.push(url);
         }
     }
     let mut seen = BTreeSet::new();

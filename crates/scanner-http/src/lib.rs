@@ -198,9 +198,12 @@ async fn stop_at_redirect(
             not_applicable: false,
         });
         let mut hints = backends::Hints::default();
+        scan.set_phase(Phase::Exposures);
         discovery::exposures(scan, url, client, &[], &mut hints, cancel, progress).await?;
     }
     if scan.config.active_checks {
+        scan.set_phase(Phase::Active);
+        progress(scan);
         discovery::active(scan, url, client, cancel).await?;
         probes::http_redirect(scan, url, cancel).await?;
         progress(scan);
@@ -215,7 +218,7 @@ pub(crate) const USER_AGENT: &str = concat!(
     " (authorized security audit)"
 );
 
-fn header_facts(headers: &HeaderMap) -> (BTreeMap<String, String>, Vec<CookieFact>) {
+pub(crate) fn header_facts(headers: &HeaderMap) -> (BTreeMap<String, String>, Vec<CookieFact>) {
     // `Vary` repetido (ex.: `Vary: Accept-Encoding` e `Vary: Origin`) vale como uma lista só;
     // ler só o primeiro gerava um falso "Vary: Origin ausente".
     let vary = headers
@@ -488,6 +491,7 @@ async fn execute(
         "Autorização, URL e prefixo de caminho validados.",
         LogLevel::Info,
     );
+    scan.set_phase(Phase::Page);
     progress(scan);
     for redirect in 0..=scan.config.max_redirects {
         if cancel.is_cancelled() {
@@ -504,7 +508,7 @@ async fn execute(
             return Err("cancelled".into());
         }
         throttle::wait_turn(scan, cancel).await?;
-        scan.request_count += 1;
+        scan.add_requests(1);
         scan.log(
             "http.request",
             &format!(
@@ -573,7 +577,7 @@ async fn execute(
         {
             if let Ok(resolved) = resolve_checked(&url, &scan.config, cancel).await {
                 if let Some(addr) = resolved.first().copied() {
-                    scan.request_count = scan.request_count.saturating_add(tls::PROBE_CONNECTIONS);
+                    scan.add_requests(tls::PROBE_CONNECTIONS);
                     let host = url.host_str().unwrap_or_default().to_string();
                     let t = Duration::from_secs(scan.config.timeout_seconds);
                     let probe = tokio::select! {
@@ -772,6 +776,12 @@ async fn deep_checks(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.to_ascii_lowercase().contains("html"));
         if is_html {
+            // Cookies já avaliados na página inicial: o rastreamento só olha os novos.
+            let root_cookies: std::collections::BTreeSet<String> = header_facts(response.headers())
+                .1
+                .into_iter()
+                .map(|c| c.name)
+                .collect();
             let body = discovery::read_for_check(
                 scan,
                 "page.content",
@@ -786,6 +796,7 @@ async fn deep_checks(
                 let body = String::from_utf8_lossy(&body.bytes);
                 let findings = page::analyze(&body, url);
                 tech::remember(scan, tech::from_html(&body));
+                tech::remember(scan, tech::from_scripts(&body, url));
                 scripts = page::same_origin_scripts(&body, url);
                 external_scripts = page::external_script_hosts(&body, url);
                 redirects = page::redirect_candidates(&body, url);
@@ -814,7 +825,9 @@ async fn deep_checks(
                 scan.findings.extend(findings);
                 // Rastreamento: as outras páginas do site entram no inventário e na
                 // análise; scripts achados nelas também passam pela busca de segredos.
-                let more = crawl::crawl(scan, url, &body, client, cancel).await?;
+                scan.set_phase(Phase::Crawl);
+                progress(scan);
+                let more = crawl::crawl(scan, root_cookies, url, &body, client, cancel).await?;
                 for script in more {
                     if !scripts.contains(&script) {
                         scripts.push(script);
@@ -823,17 +836,27 @@ async fn deep_checks(
                 progress(scan);
             }
         }
+        scan.set_phase(Phase::Exposures);
+        progress(scan);
         dns::dangling_scripts(scan, url, &external_scripts, cancel).await?;
         discovery::exposures(scan, url, client, &scripts, &mut hints, cancel, progress).await?;
+        scan.set_phase(Phase::Apis);
+        progress(scan);
         api::assess(scan, url, client, cancel).await?;
+        scan.set_phase(Phase::Technologies);
+        progress(scan);
         tech::correlate(scan, url.as_str(), cancel).await?;
         progress(scan);
         if !hints.is_empty() || !scan.config.external_hosts.is_empty() {
+            scan.set_phase(Phase::Backends);
+            progress(scan);
             backends::check_all(scan, &hints, cancel).await?;
             progress(scan);
         }
     }
     if scan.config.active_checks {
+        scan.set_phase(Phase::Active);
+        progress(scan);
         discovery::active(scan, url, client, cancel).await?;
         discovery::open_redirect(scan, &redirects, client, cancel).await?;
         probes::http_redirect(scan, url, cancel).await?;
@@ -1219,6 +1242,109 @@ mod tests {
         for value in ["ana@exemplo.com", "segredo123"] {
             assert!(!dump.contains(value), "valor da resposta vazou: {value}");
         }
+    }
+
+    #[tokio::test]
+    async fn bundle_routes_crawled_cookies_and_firebase_config_are_found() {
+        let (url, seen, task) = routed_fixture(|path| match path {
+            "/" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<script src=\"/app.js\"></script><a href=\"/login\">entrar</a>",
+            "/app.js" => "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nConnection: close\r\n\r\nconst r=[{path:\"/admin/usuarios\"}];fetch(\"/api/users/me\").then(x=>x);axios.post(\"/api/pedidos\",d);fetch(`${b}/api/segredo`);",
+            "/login" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: session_id=abc; Path=/\r\nConnection: close\r\n\r\n<form method=\"get\" action=\"/entrar\"><input name=\"u\"><input type=\"password\" name=\"senha\"></form>",
+            "/api/users/me" => "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n[{\"id\":1,\"email\":\"ana@exemplo.com\"}]",
+            "/__/firebase/init.json" => "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"projectId\":\"loja-teste\",\"databaseURL\":\"https://loja-teste-default-rtdb.firebaseio.com\"}",
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.max_requests = 200;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let seen = seen.lock().unwrap().clone();
+        let endpoints: Vec<String> = s
+            .inventory
+            .endpoints
+            .iter()
+            .map(|e| format!("{} {}", e.method, e.url))
+            .collect();
+        for wanted in ["GET", "POST"]
+            .iter()
+            .zip(["/api/users/me", "/api/pedidos"])
+        {
+            assert!(
+                endpoints
+                    .iter()
+                    .any(|e| e.starts_with(wanted.0) && e.ends_with(wanted.1)),
+                "{wanted:?}: {endpoints:?}"
+            );
+        }
+        assert!(
+            !endpoints.iter().any(|e| e.contains("segredo")),
+            "{endpoints:?}"
+        );
+        // Rotas lidas no bundle não são visitadas; só a API protegida recebe um GET.
+        assert!(seen.iter().any(|p| p == "/api/users/me"), "{seen:?}");
+        for never in ["/api/pedidos", "/admin/usuarios", "/entrar"] {
+            assert!(
+                !seen.iter().any(|p| p == never),
+                "{never} chamado: {seen:?}"
+            );
+        }
+        let find = |id: &str| s.findings.iter().find(|f| f.detector_id == id);
+        let api = find("api.unauthenticated-endpoint").expect("API sem autenticação");
+        assert!(api.location.ends_with("/api/users/me"));
+        assert!(find("disclosure.bundle-routes")
+            .unwrap()
+            .evidence
+            .contains("/admin/usuarios"));
+        let cookie = s
+            .findings
+            .iter()
+            .find(|f| f.detector_id == "cookies.attributes" && f.evidence.contains("session_id"))
+            .expect("cookie do /login");
+        assert!(cookie.location.ends_with("/login"));
+        assert_eq!(
+            find("page.token-in-url").unwrap().severity,
+            Severity::Medium
+        );
+        assert!(
+            s.findings
+                .iter()
+                .any(|f| f.detector_id == "backend.firebase-detected"
+                    && f.evidence
+                        .contains("loja-teste-default-rtdb.firebaseio.com")),
+            "{:?}",
+            s.findings
+                .iter()
+                .map(|f| (&f.detector_id, &f.evidence))
+                .collect::<Vec<_>>()
+        );
+        let dump = serde_json::to_string(&s).unwrap();
+        assert!(!dump.contains("ana@exemplo.com"));
+    }
+
+    #[tokio::test]
+    async fn active_cors_check_also_covers_api_endpoints() {
+        let (url, _seen, task) = routed_fixture(|path| match path {
+            "/" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<a href=\"/api/status\">s</a>",
+            "/api/status" => "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: https://qypher-probe.invalid\r\nConnection: close\r\n\r\n{\"ok\":true}",
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.active_checks = true;
+        c.max_requests = 200;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        let cors: Vec<_> = s
+            .findings
+            .iter()
+            .filter(|f| f.detector_id == "active.cors-reflection")
+            .collect();
+        assert_eq!(cors.len(), 1, "{cors:?}");
+        assert!(cors[0].location.ends_with("/api/status"));
     }
 
     #[tokio::test]

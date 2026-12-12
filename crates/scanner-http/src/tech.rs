@@ -68,6 +68,114 @@ pub(crate) fn from_bundle(source: &str) -> Vec<Technology> {
     out
 }
 
+/// Bibliotecas que costumam vir com a versão no nome do arquivo: (nome, pacote npm).
+const FILE_LIBRARIES: [(&str, &str); 8] = [
+    ("jQuery", "jquery"),
+    ("Bootstrap", "bootstrap"),
+    ("Lodash", "lodash"),
+    ("Moment.js", "moment"),
+    ("Vue.js", "vue"),
+    ("AngularJS", "angular"),
+    ("Handlebars", "handlebars"),
+    ("DOMPurify", "dompurify"),
+];
+
+/// Nome de pacote npm válido (com escopo opcional).
+fn npm_name(name: &str) -> bool {
+    let bare = name.strip_prefix('@').unwrap_or(name);
+    (1..=100).contains(&name.len())
+        && bare.split('/').count() <= 2
+        && bare
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._/".contains(&b))
+}
+
+fn display(package: &str) -> String {
+    FILE_LIBRARIES
+        .iter()
+        .find(|(_, p)| *p == package)
+        .map(|(n, _)| n.to_string())
+        .unwrap_or_else(|| package.to_string())
+}
+
+/// Biblioteca e versão exata pelo endereço de um script: jsdelivr/unpkg (`pacote@1.2.3`),
+/// cdnjs (`/ajax/libs/<lib>/<versão>/`) ou nome de arquivo (`jquery-3.4.1.min.js`).
+pub(crate) fn from_script_url(url: &url::Url) -> Option<Technology> {
+    let path = url.path().to_ascii_lowercase();
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let tech = |package: String, version: String| Technology {
+        name: display(&package),
+        version: Some(version),
+        source: "endereço do script".into(),
+        package: Some(package),
+    };
+    // jsdelivr (/npm/pacote@versão/…) e unpkg (/pacote@versão/…), com escopo opcional.
+    for (i, segment) in segments.iter().enumerate() {
+        let Some((name, version)) = segment.rsplit_once('@') else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let package = match segments.get(i.wrapping_sub(1)) {
+            Some(scope) if i > 0 && scope.starts_with('@') => format!("{scope}/{name}"),
+            _ => name.to_string(),
+        };
+        if let Some(version) = version_at(version).filter(|v| v.split('.').count() == 3) {
+            if npm_name(&package) {
+                return Some(tech(package, version));
+            }
+        }
+        return None;
+    }
+    // cdnjs: /ajax/libs/<lib>/<versão>/arquivo
+    if url.host_str() == Some("cdnjs.cloudflare.com") {
+        if let ["ajax", "libs", lib, version, ..] = segments.as_slice() {
+            let package = match *lib {
+                "twitter-bootstrap" => "bootstrap".to_string(),
+                other => other.trim_end_matches(".js").to_string(),
+            };
+            let version = version_at(version)?;
+            return npm_name(&package).then(|| tech(package, version));
+        }
+        return None;
+    }
+    // Nome do arquivo: jquery-3.4.1.min.js, bootstrap.4.1.0.js…
+    let file = segments.last()?;
+    for (_, package) in FILE_LIBRARIES {
+        if let Some(rest) = file.strip_prefix(package) {
+            if package == "jquery" && (rest.starts_with("-ui") || rest.starts_with(".ui")) {
+                continue;
+            }
+            let rest = rest.trim_start_matches(['-', '.', '_', 'v']);
+            if let Some(version) = version_at(rest).filter(|v| v.split('.').count() == 3) {
+                return Some(tech(package.to_string(), version));
+            }
+        }
+    }
+    None
+}
+
+/// Bibliotecas com versão pelos `<script src>` da página.
+pub(crate) fn from_scripts(body: &str, page: &url::Url) -> Vec<Technology> {
+    let lower = body.to_ascii_lowercase();
+    let mut out: Vec<Technology> = vec![];
+    for tag in crate::page::tags(body, &lower, "script") {
+        let Some(src) = crate::page::attr(tag, "src") else {
+            continue;
+        };
+        let Ok(url) = page.join(src.trim()) else {
+            continue;
+        };
+        if let Some(t) = from_script_url(&url) {
+            if !out.iter().any(|e| e.name == t.name) && out.len() < 20 {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
 /// CMS e frameworks pelo HTML da página (sem versão: assinaturas de caminho).
 pub(crate) fn from_html(body: &str) -> Vec<Technology> {
     let lower = body.to_ascii_lowercase();
@@ -192,7 +300,96 @@ pub(crate) fn osv_ids(value: &Value, expected: usize) -> Option<Vec<Vec<String>>
     Some(out)
 }
 
-/// Consulta o OSV com as bibliotecas de versão exata. Só nome, ecossistema e versão saem.
+/// Gravidade publicada no advisory (GHSA: `database_specific.severity`).
+pub(crate) fn advisory_severity(value: &Value) -> Option<Severity> {
+    let level = value.get("database_specific")?.get("severity")?.as_str()?;
+    match level.to_ascii_uppercase().as_str() {
+        "CRITICAL" => Some(Severity::Critical),
+        "HIGH" => Some(Severity::High),
+        "MODERATE" | "MEDIUM" => Some(Severity::Medium),
+        "LOW" => Some(Severity::Low),
+        _ => None,
+    }
+}
+
+fn severity_rank(s: &Severity) -> u8 {
+    match s {
+        Severity::Critical => 5,
+        Severity::High => 4,
+        Severity::Medium => 3,
+        Severity::Low => 2,
+        Severity::Info => 1,
+        Severity::Unrated => 0,
+    }
+}
+
+/// Um advisory lido do OSV: ID, gravidade publicada (se houver) e resumo curto.
+pub(crate) type Advisory = (String, Option<Severity>, Option<String>);
+
+/// Um achado por biblioteca e versão, com os advisories dela. A gravidade é a maior
+/// publicada; sem nenhuma publicada, fica Média e o texto diz isso.
+pub(crate) fn known_vulnerability(
+    t: &Technology,
+    advisories: &[Advisory],
+    location: &str,
+) -> Finding {
+    let version = t.version.as_deref().unwrap_or("");
+    let package = t.package.as_deref().unwrap_or(&t.name);
+    let worst = advisories
+        .iter()
+        .filter_map(|(_, s, _)| s.clone())
+        .max_by_key(severity_rank);
+    let listed: Vec<String> = advisories
+        .iter()
+        .take(10)
+        .map(|(id, s, _)| match s {
+            Some(s) => format!("{id} ({})", s.label().to_lowercase()),
+            None => format!("{id} (gravidade não publicada)"),
+        })
+        .collect();
+    let summary = advisories
+        .iter()
+        .filter(|(_, s, _)| {
+            s.is_some() && s.as_ref().map(severity_rank) == worst.as_ref().map(severity_rank)
+        })
+        .find_map(|(_, _, summary)| summary.clone())
+        .map(|s| format!(" Mais grave: {s}."))
+        .unwrap_or_default();
+    let more = advisories.len().saturating_sub(10);
+    let mut f = Finding::at(
+        "tech.known-vulnerability",
+        location,
+        &format!(
+            "{} {version} tem {} falha(s) conhecida(s)",
+            t.name,
+            advisories.len()
+        ),
+        worst.clone().unwrap_or(Severity::Medium),
+        &format!(
+            "OSV associa à versão {version} de {package} (lida do {}): {}{}.{summary}",
+            t.source,
+            listed.join(", "),
+            if more > 0 { format!(" e mais {more}") } else { String::new() }
+        ),
+        if worst.is_some() {
+            "A versão em uso tem falhas públicas registradas. O risco real depende de o site usar a parte afetada da biblioteca."
+        } else {
+            "A versão em uso tem falhas públicas registradas, sem gravidade publicada; a nota Média é uma estimativa. O risco real depende de o site usar a parte afetada."
+        },
+        "Atualize para a versão corrigida indicada nos advisories e publique o build de novo.",
+        &format!("https://osv.dev/vulnerability/{}", advisories.first().map(|a| a.0.as_str()).unwrap_or("")),
+    )
+    .with_parameter(&format!("{package}@{version}"));
+    for (id, _, _) in advisories.iter().skip(1).take(4) {
+        f.references
+            .push(format!("https://osv.dev/vulnerability/{id}"));
+    }
+    f.confidence = Confidence::Firm;
+    f
+}
+
+/// Consulta o OSV com as bibliotecas de versão exata. Só nome, ecossistema e versão saem;
+/// depois, os detalhes de até 10 advisories (pelo ID) para saber a gravidade.
 pub(crate) async fn correlate(
     scan: &mut Scan,
     location: &str,
@@ -212,37 +409,52 @@ pub(crate) async fn correlate(
     if queries.is_empty() {
         return Ok(());
     }
-    match query(&queries, cancel).await {
-        Ok(results) => {
-            let mut total = 0;
-            for (t, ids) in queries.iter().zip(results) {
-                for id in ids {
-                    total += 1;
-                    let mut f = Finding::at(
-                        "tech.known-vulnerability",
-                        location,
-                        &format!("{} {}: {id}", t.name, t.version.as_deref().unwrap_or("")),
-                        Severity::Unrated,
-                        &format!(
-                            "A base OSV associa {id} à versão {} de {} (lida do {}). Sem nota atribuída: confira a gravidade no advisory.",
-                            t.version.as_deref().unwrap_or(""),
-                            t.package.as_deref().unwrap_or(""),
-                            t.source
+    let outcome = async {
+        let client = osv_client(cancel).await?;
+        let results = query(&client, &queries, cancel).await?;
+        let mut budget = 10usize;
+        let mut found = vec![];
+        for (t, ids) in queries.iter().zip(results) {
+            if ids.is_empty() {
+                continue;
+            }
+            let mut advisories: Vec<Advisory> = vec![];
+            for id in ids {
+                let (severity, summary) = if budget > 0 {
+                    budget -= 1;
+                    match details(&client, &id, cancel).await {
+                        Ok(v) => (
+                            advisory_severity(&v),
+                            v.get("summary")
+                                .and_then(|s| s.as_str())
+                                .map(|s| scanner_core::clean(s, 160)),
                         ),
-                        "A versão em uso tem falha pública registrada. O risco real depende de o site usar a parte afetada da biblioteca.",
-                        "Leia o advisory, atualize para a versão corrigida e publique o build de novo.",
-                        &format!("https://osv.dev/vulnerability/{id}"),
-                    )
-                    .with_parameter(&format!("{}@{id}", t.name));
-                    f.confidence = Confidence::Firm;
-                    scan.findings.push(f);
-                }
+                        Err(e) if e == "cancelled" => return Err(e),
+                        Err(_) => (None, None),
+                    }
+                } else {
+                    (None, None)
+                };
+                advisories.push((id, severity, summary));
+            }
+            found.push((t.clone(), advisories));
+        }
+        Ok::<_, String>(found)
+    }
+    .await;
+    match outcome {
+        Ok(found) => {
+            let total: usize = found.iter().map(|(_, a)| a.len()).sum();
+            for (t, advisories) in &found {
+                scan.findings
+                    .push(known_vulnerability(t, advisories, location));
             }
             scan.log(
                 "osv.done",
                 &format!(
-                    "OSV consultado com {} biblioteca(s) (só nome e versão); {total} advisory(s).",
-                    queries.len()
+                    "OSV consultado com {} biblioteca(s) (só nome e versão); {total} advisory(s) em {} biblioteca(s).",
+                    queries.len(),
+                    found.len()
                 ),
                 LogLevel::Info,
             );
@@ -253,10 +465,9 @@ pub(crate) async fn correlate(
     Ok(())
 }
 
-async fn query(
-    queries: &[Technology],
-    cancel: &CancellationToken,
-) -> Result<Vec<Vec<String>>, String> {
+/// Cliente só para api.osv.dev: DNS resolvido e conferido antes, fixado, sem proxy e sem
+/// seguir redirecionamentos.
+async fn osv_client(cancel: &CancellationToken) -> Result<reqwest::Client, String> {
     let addresses: Vec<SocketAddr> = tokio::select! { biased;
         _ = cancel.cancelled() => return Err("cancelled".into()),
         r = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(("api.osv.dev", 443))) =>
@@ -268,7 +479,7 @@ async fn query(
     {
         return Err("OSV: endereço do serviço recusado pela política.".into());
     }
-    let client = reqwest::Client::builder()
+    reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs("api.osv.dev", &addresses)
@@ -276,15 +487,17 @@ async fn query(
         .timeout(Duration::from_secs(12))
         .user_agent(concat!("Qypher/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|_| "OSV: cliente indisponível.")?;
-    let body = json!({"queries": queries.iter().map(|t| json!({
-        "package": {"name": t.package, "ecosystem": "npm"},
-        "version": t.version,
-    })).collect::<Vec<_>>()});
+        .map_err(|_| "OSV: cliente indisponível.".into())
+}
+
+/// Envia um pedido ao OSV e lê o JSON da resposta (até 4 MiB).
+async fn osv_json(
+    request: reqwest::RequestBuilder,
+    cancel: &CancellationToken,
+) -> Result<Value, String> {
     let mut response = tokio::select! { biased;
         _ = cancel.cancelled() => return Err("cancelled".into()),
-        r = client.post("https://api.osv.dev/v1/querybatch").json(&body).send() =>
-            r.map_err(|_| "OSV: falha de conexão ou timeout; versões não correlacionadas.")?,
+        r = request.send() => r.map_err(|_| "OSV: falha de conexão ou timeout; versões não correlacionadas.".to_string())?,
     };
     if !response.status().is_success() {
         return Err("OSV: o serviço respondeu erro; versões não correlacionadas.".into());
@@ -293,7 +506,7 @@ async fn query(
     loop {
         let next = tokio::select! { biased;
             _ = cancel.cancelled() => return Err("cancelled".into()),
-            r = response.chunk() => r.map_err(|_| "OSV: resposta incompleta.")?,
+            r = response.chunk() => r.map_err(|_| "OSV: resposta incompleta.".to_string())?,
         };
         let Some(bytes) = next else { break };
         if data.len() + bytes.len() > 4 * 1024 * 1024 {
@@ -301,14 +514,127 @@ async fn query(
         }
         data.extend_from_slice(&bytes);
     }
-    let value: Value = serde_json::from_slice(&data).map_err(|_| "OSV: JSON inválido.")?;
+    serde_json::from_slice(&data).map_err(|_| "OSV: JSON inválido.".into())
+}
+
+async fn query(
+    client: &reqwest::Client,
+    queries: &[Technology],
+    cancel: &CancellationToken,
+) -> Result<Vec<Vec<String>>, String> {
+    let body = json!({"queries": queries.iter().map(|t| json!({
+        "package": {"name": t.package, "ecosystem": "npm"},
+        "version": t.version,
+    })).collect::<Vec<_>>()});
+    let request = client
+        .post("https://api.osv.dev/v1/querybatch")
+        .header("content-type", "application/json")
+        .body(body.to_string());
+    let value = osv_json(request, cancel).await?;
     osv_ids(&value, queries.len())
         .ok_or_else(|| "OSV: formato inesperado; nenhuma conclusão tirada.".into())
+}
+
+/// Detalhes de um advisory pelo ID (já validado em `osv_ids`: só letras, números e `-_.`).
+async fn details(
+    client: &reqwest::Client,
+    id: &str,
+    cancel: &CancellationToken,
+) -> Result<Value, String> {
+    osv_json(
+        client.get(format!("https://api.osv.dev/v1/vulns/{id}")),
+        cancel,
+    )
+    .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_urls_give_exact_versions() {
+        let at = |u: &str| from_script_url(&url::Url::parse(u).unwrap());
+        let t =
+            at("https://cdn.jsdelivr.net/npm/bootstrap@4.1.0/dist/js/bootstrap.min.js").unwrap();
+        assert_eq!(
+            (t.name.as_str(), t.version.as_deref(), t.package.as_deref()),
+            ("Bootstrap", Some("4.1.0"), Some("bootstrap"))
+        );
+        let t = at("https://unpkg.com/@popperjs/core@2.11.8/dist/umd/popper.min.js").unwrap();
+        assert_eq!(t.package.as_deref(), Some("@popperjs/core"));
+        let t = at("https://cdnjs.cloudflare.com/ajax/libs/jquery/3.4.1/jquery.min.js").unwrap();
+        assert_eq!(
+            (t.name.as_str(), t.version.as_deref()),
+            ("jQuery", Some("3.4.1"))
+        );
+        let t =
+            at("https://cdnjs.cloudflare.com/ajax/libs/lodash.js/4.17.15/lodash.min.js").unwrap();
+        assert_eq!(t.package.as_deref(), Some("lodash"));
+        let t = at("https://site.example/js/jquery-3.4.1.min.js").unwrap();
+        assert_eq!(t.version.as_deref(), Some("3.4.1"));
+        for none in [
+            "https://site.example/js/jquery-ui-1.12.1.min.js",
+            "https://unpkg.com/react@latest/umd/react.production.min.js",
+            "https://site.example/app.js",
+            "https://site.example/js/jquery.min.js",
+        ] {
+            assert!(at(none).is_none(), "{none}");
+        }
+        let html = r#"<script src="https://cdn.jsdelivr.net/npm/vue@2.6.10/dist/vue.js"></script><script src="/app.js"></script>"#;
+        let found = from_scripts(html, &url::Url::parse("https://site.example/").unwrap());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Vue.js");
+    }
+
+    #[test]
+    fn advisories_are_grouped_per_library_with_the_worst_published_severity() {
+        assert_eq!(
+            advisory_severity(&json!({"database_specific": {"severity": "MODERATE"}})),
+            Some(Severity::Medium)
+        );
+        assert_eq!(
+            advisory_severity(&json!({"database_specific": {"severity": "?"}})),
+            None
+        );
+        assert_eq!(advisory_severity(&json!({})), None);
+        let lodash = Technology {
+            name: "Lodash".into(),
+            version: Some("4.17.15".into()),
+            source: "bundle".into(),
+            package: Some("lodash".into()),
+        };
+        let f = known_vulnerability(
+            &lodash,
+            &[
+                (
+                    "GHSA-aaaa".into(),
+                    Some(Severity::Medium),
+                    Some("ReDoS".into()),
+                ),
+                (
+                    "GHSA-bbbb".into(),
+                    Some(Severity::High),
+                    Some("Prototype pollution".into()),
+                ),
+                ("CVE-2020-1".into(), None, None),
+            ],
+            "https://site.example/",
+        );
+        assert_eq!(f.severity, Severity::High);
+        assert_eq!(f.parameter.as_deref(), Some("lodash@4.17.15"));
+        assert!(f.evidence.contains("GHSA-bbbb (alta)"), "{}", f.evidence);
+        assert!(f.evidence.contains("CVE-2020-1 (gravidade não publicada)"));
+        assert!(f.evidence.contains("Mais grave: Prototype pollution"));
+        assert_eq!(f.references.len(), 3);
+        let unknown = known_vulnerability(
+            &lodash,
+            &[("GHSA-cccc".into(), None, None)],
+            "https://site.example/",
+        );
+        assert_eq!(unknown.severity, Severity::Medium);
+        assert!(unknown.impact.contains("estimativa"));
+    }
 
     #[test]
     fn bundle_banners_give_exact_versions() {
