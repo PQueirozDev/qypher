@@ -170,6 +170,7 @@ pub fn category(detector_id: &str) -> &'static str {
         _ if id.starts_with("headers.") => "Cabeçalhos",
         _ if id.starts_with("email.") => "E-mail",
         _ if id.starts_with("backend.") => "Back-end",
+        _ if id.starts_with("infra.") => "Infraestrutura",
         _ if id.starts_with("exposure.") || id.starts_with("disclosure.") => "Exposição",
         _ if id.starts_with("page.") => "Página",
         _ => "Configuração",
@@ -217,6 +218,7 @@ pub fn explanation(detector_id: &str) -> &'static str {
         "Cabeçalhos" => "Os cabeçalhos de segurança dizem ao navegador como se defender de XSS, clickjacking e vazamento de dados; sem eles a proteção fica só no código.",
         "E-mail" => "Sem SPF e DMARC corretos, outras pessoas conseguem enviar e-mails que parecem vir do seu domínio.",
         "Back-end" => "Regras de acesso fracas no back-end deixam qualquer pessoa ler ou gravar dados direto na API, sem passar pelo site.",
+        "Infraestrutura" => "A borda (CDN/WAF) protege a aplicação só enquanto o tráfego passa por ela; se a origem for alcançável direto ou o DNS expuser o endereço antigo, a proteção é contornada.",
         "Exposição" => "Arquivos internos acessíveis pela web costumam conter código, configuração ou credenciais que não deveriam ser públicos.",
         _ => "",
     }

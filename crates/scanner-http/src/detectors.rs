@@ -37,7 +37,7 @@ fn is_session_cookie(name: &str) -> bool {
 }
 
 /// Verificações que dizem respeito à página entregue, não a um salto de redirecionamento.
-const PAGE_LEVEL: [&str; 10] = [
+const PAGE_LEVEL: [&str; 11] = [
     "transport.https",
     "headers.csp",
     "headers.csp-strength",
@@ -48,7 +48,97 @@ const PAGE_LEVEL: [&str; 10] = [
     "headers.framing",
     "cors.policy",
     "cors.credentials",
+    "infra.edge",
 ];
+
+/// Provedores de borda/CDN/WAF reconhecíveis por um cabeçalho característico — presença,
+/// nunca o valor (nome do provedor, cabeçalho).
+const EDGE_SIGNATURES: [(&str, &str); 9] = [
+    ("Cloudflare", "cf-ray"),
+    ("Amazon CloudFront", "x-amz-cf-id"),
+    ("Fastly", "x-fastly-request-id"),
+    ("Sucuri", "x-sucuri-id"),
+    ("Imperva Incapsula", "x-iinfo"),
+    ("Azure Front Door", "x-azure-ref"),
+    ("Vercel", "x-vercel-id"),
+    ("Netlify", "x-nf-request-id"),
+    ("Akamai", "x-akamai-transformed"),
+];
+
+/// Cabeçalhos específicos de limite de requisições (rate limiting). `Retry-After` fica de
+/// fora de propósito: sozinho também aparece em 503/manutenção, sem provar rate limiting.
+const RATE_LIMIT_HEADERS: [&str; 3] =
+    ["ratelimit-limit", "x-ratelimit-limit", "x-rate-limit-limit"];
+
+/// Identifica a borda/CDN/WAF na frente do site e o rate limiting pelos cabeçalhos de
+/// resposta. É detecção informativa: não testa a proteção nem tenta alcançar a origem direto.
+fn infra_edge(o: &HttpObservation) -> Option<Finding> {
+    let mut providers: Vec<&str> = vec![];
+    let mut add = |name: &'static str| {
+        if !providers.contains(&name) {
+            providers.push(name);
+        }
+    };
+    for (name, header) in EDGE_SIGNATURES {
+        if o.headers.contains_key(header) {
+            add(name);
+        }
+    }
+    // Só o token de produto do `Server` é guardado; basta para Cloudflare, Akamai etc.
+    if let Some(server) = o.headers.get("server").map(|s| s.to_ascii_lowercase()) {
+        for (name, token) in [
+            ("Cloudflare", "cloudflare"),
+            ("Akamai", "akamai"),
+            ("Sucuri", "sucuri"),
+            ("Vercel", "vercel"),
+            ("Netlify", "netlify"),
+        ] {
+            if server.contains(token) {
+                add(name);
+            }
+        }
+    }
+    let rate_limited = RATE_LIMIT_HEADERS
+        .iter()
+        .any(|h| o.headers.contains_key(*h));
+    // Sem borda nem rate limiting não há o que relatar.
+    if providers.is_empty() && !rate_limited {
+        return None;
+    }
+    let (title, evidence) = if providers.is_empty() {
+        (
+            "Limite de requisições (rate limiting) configurado",
+            "Cabeçalhos de limite de requisições (rate limiting) observados na resposta."
+                .to_string(),
+        )
+    } else {
+        (
+            "Borda/CDN/WAF na frente do site",
+            format!(
+                "Cabeçalhos de resposta indicam {}.{}",
+                providers.join(", "),
+                if rate_limited {
+                    " Cabeçalhos de limite de requisições (rate limiting) também observados."
+                } else {
+                    ""
+                }
+            ),
+        )
+    };
+    let mut f = Finding::new(
+        "infra.edge",
+        o,
+        title,
+        Severity::Info,
+        &evidence,
+        "Uma borda (CDN/WAF) e o rate limiting protegem a aplicação enquanto o tráfego passa por eles. É informativo: o Qypher não testou se o servidor de origem pode ser alcançado direto nem tentou contornar a proteção.",
+        "Garanta que a origem só aceite tráfego vindo da borda (allowlist dos IPs do provedor) e que nenhum registro DNS ou endereço antigo aponte direto para o servidor de origem, o que anularia a proteção.",
+        "OWASP WSTG-INFO-02 Fingerprint Web Server — https://owasp.org/www-project-web-security-testing-guide/",
+    );
+    f.confidence = Confidence::Firm;
+    f.classification = "informational".into();
+    Some(f)
+}
 
 /// Motivo específico de uma verificação que não se aplica à resposta observada.
 fn not_applicable_reason(id: &str, https: bool) -> &'static str {
@@ -129,6 +219,10 @@ impl Detector for NativeDetector {
 
 pub fn registry() -> Vec<Box<dyn Detector>> {
     vec![
+        Box::new(NativeDetector {
+            id: "infra.edge",
+            run: infra_edge,
+        }),
         Box::new(NativeDetector {
             id: "transport.https",
             run: |o| {
@@ -590,6 +684,60 @@ mod tests {
                 .map(|f| f.severity);
             assert_eq!(found, expected, "{days} dias");
         }
+    }
+
+    #[test]
+    fn edge_detection_names_the_provider_from_headers_only() {
+        // Sem cabeçalhos de borda: nada.
+        assert!(infra_edge(&observe("https://site.example/", 200, &[])).is_none());
+        // Retry-After sozinho não conta como rate limiting (aparece em 503/manutenção).
+        assert!(infra_edge(&observe(
+            "https://site.example/",
+            200,
+            &[("retry-after", "30")]
+        ))
+        .is_none());
+        // Cloudflare pelo cf-ray + rate limiting pelo ratelimit-limit; o valor não é guardado.
+        let o = observe(
+            "https://site.example/",
+            200,
+            &[
+                ("cf-ray", "8abc123-GRU"),
+                ("ratelimit-limit", "100"),
+                ("server", "cloudflare"),
+            ],
+        );
+        let f = infra_edge(&o).expect("borda detectada");
+        assert_eq!(f.severity, Severity::Info);
+        assert_eq!(f.category, "Infraestrutura");
+        assert_eq!(
+            f.evidence.matches("Cloudflare").count(),
+            1,
+            "{}",
+            f.evidence
+        );
+        assert!(f.evidence.contains("rate limiting"), "{}", f.evidence);
+        assert!(
+            !f.evidence.contains("8abc123"),
+            "valor vazou: {}",
+            f.evidence
+        );
+        assert!(!f.explanation.is_empty());
+        // Rate limiting sem provedor de borda ainda gera achado, com outro título.
+        let o = observe("https://site.example/", 200, &[("x-ratelimit-limit", "60")]);
+        let f = infra_edge(&o).expect("rate limiting");
+        assert!(f.title.contains("rate limiting"), "{}", f.title);
+        // Dois provedores aparecem uma vez cada (ex.: CloudFront na frente da Vercel).
+        let o = observe(
+            "https://site.example/",
+            200,
+            &[("x-amz-cf-id", "z"), ("x-vercel-id", "y")],
+        );
+        let f = infra_edge(&o).unwrap();
+        assert!(f.evidence.contains("Amazon CloudFront") && f.evidence.contains("Vercel"));
+        // Só na página final: um salto de redirecionamento não gera o achado.
+        let checks = analyze(&observe("https://site.example/", 301, &[("cf-ray", "r")]));
+        assert!(check(&checks, "infra.edge").not_applicable);
     }
 
     fn check<'a>(checks: &'a [CheckResult], id: &str) -> &'a CheckResult {

@@ -271,6 +271,20 @@ pub(crate) fn facts_from<'a>(
         "x-backend-server",
         "via",
         "location",
+        // Presença (nunca o valor) de bordas/CDN/WAF e de limite de requisições, para o
+        // detector infra.edge. São cabeçalhos característicos de cada provedor.
+        "cf-ray",
+        "x-amz-cf-id",
+        "x-fastly-request-id",
+        "x-sucuri-id",
+        "x-iinfo",
+        "x-azure-ref",
+        "x-vercel-id",
+        "x-nf-request-id",
+        "x-akamai-transformed",
+        "ratelimit-limit",
+        "x-ratelimit-limit",
+        "x-rate-limit-limit",
     ] {
         // Vários cabeçalhos CSP são combinados pelo navegador; analisamos o primeiro,
         // que é o comportamento conservador para relatar fraquezas.

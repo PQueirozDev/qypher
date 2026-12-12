@@ -1,5 +1,9 @@
 # Changelog
 
+## Não lançado
+
+- **Infraestrutura (detecção):** identifica a borda na frente do site — CDN/WAF (Cloudflare, CloudFront, Fastly, Sucuri, Imperva, Azure Front Door, Vercel, Netlify, Akamai) e rate limiting — pela presença de cabeçalhos de resposta, nunca pelo valor. É informativo e só leitura: não testa a proteção nem tenta alcançar a origem direto. O achado lembra de garantir que a origem só aceite tráfego da borda.
+
 ## 0.1.9
 
 - **Aviso de atualização:** no terminal, o qypher confere uma vez por dia se saiu versão nova e avisa ao abrir a sessão e ao fim das auditorias. `qypher atualizar` (ou `/atualizar`) baixa a versão, confere o SHA-256, testa o executável novo e só então troca o atual; `--check` só verifica. `QYPHER_NO_UPDATE_CHECK=1` desliga o aviso.
