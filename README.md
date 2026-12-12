@@ -87,6 +87,7 @@ Os comandos também aceitam nomes em português: `auditar`, `codigo`, `ver`, `co
 - `--deep` usa até 200 requisições (teto de 250 com `--max-requests`). Com respostas 429, o Qypher respeita o `Retry-After` e reduz o ritmo.
 - `--allow-host` autoriza testar só aquele projeto Supabase/Firebase, só com leitura, e só se ele aparecer no site.
 - `--allow-osv` (com `--deep`) consulta a base pública OSV com o nome e a versão das bibliotecas JS identificadas.
+- `qypher atualizar` baixa a versão nova, confere o SHA-256 e troca o executável (`--check` só verifica). Uma vez por dia, no terminal, o qypher avisa quando há versão nova; `QYPHER_NO_UPDATE_CHECK=1` desliga.
 - `qypher triagem <ID> falso-positivo` (ou `confirmado`, `corrigido`, `aberto`) marca um achado; o ID aparece em cada achado e no relatório.
 - Relatórios nunca sobrescrevem arquivos e saem com URLs ocultadas (`--no-redact` mantém).
 - Códigos de saída do `scan`: `0` ok, `2` achado no nível de `--fail-on` (padrão `high`) ou acima, `1` erro, `130` cancelado com Ctrl+C (o relatório parcial é gravado).
@@ -123,7 +124,7 @@ O JSON no stdout sai em ASCII (acentos como `ç`), então `ConvertFrom-Json` fun
 
 ## Segurança e privacidade
 
-- **Local:** tudo roda no seu computador. Sem conta, sem telemetria e sem IA. As únicas conexões são com o site que você mandou auditar, com o DNS do sistema (SPF, DMARC e domínios de scripts) e, só com `--allow-host`, com o Supabase/Firebase do próprio site e, só com `--allow-osv`, com a api.osv.dev (nome e versão de bibliotecas).
+- **Local:** tudo roda no seu computador. Sem conta, sem telemetria e sem IA. As únicas conexões são com o site que você mandou auditar, com o DNS do sistema (SPF, DMARC e domínios de scripts) e, só com `--allow-host`, com o Supabase/Firebase do próprio site e, só com `--allow-osv`, com a api.osv.dev (nome e versão de bibliotecas). Uma vez por dia, no terminal, lê no GitHub o nome da última versão para avisar de atualização.
 - **Somente com autorização:** cada auditoria exige a confirmação de que você pode testar o alvo, e o escopo fica preso à origem e ao prefixo informados.
 - **Fronteira de rede:** DNS validado a cada salto, bloqueio de metadados de nuvem e faixas reservadas, sem seguir variáveis de proxy. Rede local só com `--private`. Redirecionamento para outra origem exige nova autorização (exceto o canônico `http→https`/`www`).
 - **Sem exploração destrutiva:** só leitura e testes não destrutivos. O teste de redirecionamento aberto usa um domínio que nunca existe (`.invalid`).

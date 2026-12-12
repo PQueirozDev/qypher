@@ -16,12 +16,15 @@ Uso:
   qypher prompt [RELATÓRIO.json] [--for claude|codex] [--only 1,3] [--copy]
                                    Prompt de correção para o seu assistente de código
                                    (padrão: a última auditoria do histórico)
+  qypher triagem <ID> <situação>   Marca um achado: confirmado, falso-positivo, corrigido, aberto
+  qypher update [--check]          Baixa a versão nova (confere o SHA-256); --check só verifica
   qypher doctor                    Diagnóstico do terminal: PATH, cores, ícones, Tab
   qypher completion powershell     Completação com Tab (no perfil: veja o README)
   qypher version                   Versão do motor
   qypher help                      Esta ajuda
 
-Em português: auditar, codigo, ver, comparar, historico, diagnostico, ajuda.
+Em português: auditar, codigo, ver, comparar, historico, atualizar, diagnostico, ajuda.
+Aviso de versão nova: uma consulta por dia ao GitHub; QYPHER_NO_UPDATE_CHECK=1 desliga.
 
 Opções de `scan`:
   --authorized, --autorizado     Confirma que você tem autorização para auditar o alvo.
@@ -163,6 +166,8 @@ pub enum Command {
     Prompt(PromptArgs),
     /// Marca achados como confirmados, falsos positivos ou corrigidos.
     Triage(TriageArgs),
+    /// Atualiza o executável; `true` só verifica.
+    Update(bool),
     Doctor,
     /// Sem argumentos: menu num terminal, ajuda fora dele.
     Menu,
@@ -211,6 +216,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         "history" | "historico" | "histórico" => parse_history(args).map(Command::History),
         "prompt" => parse_prompt(args).map(Command::Prompt),
         "triagem" | "triage" => parse_triage(args).map(Command::Triage),
+        "update" | "upgrade" | "atualizar" => match (args.next().as_deref(), args.next()) {
+            (None, _) => Ok(Command::Update(false)),
+            (Some("--check" | "--verificar"), None) => Ok(Command::Update(true)),
+            (Some(extra), _) => Err(format!(
+                "Argumento a mais: {extra}. Use `qypher update --check` para só verificar."
+            )),
+        },
         "doctor" | "diagnostico" | "diagnóstico" => match args.next() {
             Some(extra) => Err(format!("Argumento a mais: {extra}.")),
             None => Ok(Command::Doctor),

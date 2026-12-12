@@ -2,6 +2,7 @@
 
 ## Não lançado
 
+- **Aviso de atualização:** no terminal, o qypher confere uma vez por dia se saiu versão nova e avisa ao abrir a sessão e ao fim das auditorias. `qypher atualizar` (ou `/atualizar`) baixa a versão, confere o SHA-256, testa o executável novo e só então troca o atual; `--check` só verifica. `QYPHER_NO_UPDATE_CHECK=1` desliga o aviso.
 - **Achados mais completos:** severidade Crítica, confiança (confirmado, observado, suspeita), parâmetro afetado, categoria real (Exposição, Segredos, API, Cabeçalhos, TLS…), explicação do risco e CVSS 3.1 calculado onde o vetor é justificável (arquivos sensíveis expostos). Relatórios antigos continuam legíveis e a comparação com o histórico não muda.
 - **Triagem:** `qypher triagem <ID> falso-positivo|confirmado|corrigido|aberto` marca um achado neste computador. Falsos positivos e corrigidos saem da nota e do plano de correção nas próximas auditorias e em `qypher view`.
 - **Rastreamento controlado na varredura profunda:** segue links da própria origem (profundidade 2, até 20 páginas), pula links que mudam estado (logout, excluir, comprar) e arquivos estáticos, nunca envia formulários. Monta um inventário de páginas, endpoints, formulários (sem valores) e parâmetros, visível em `/inventario`.

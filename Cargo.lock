@@ -1427,11 +1427,13 @@ version = "0.1.8"
 dependencies = [
  "chrono",
  "crossterm",
+ "reqwest",
  "scanner-core",
  "scanner-http",
  "scanner-report",
  "scanner-source",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-util",
  "url",

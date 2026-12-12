@@ -21,6 +21,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "prompt",
         "Prompt de correção para o seu assistente de código",
     ),
+    ("update", "Atualiza o qypher para a versão mais recente"),
     (
         "doctor",
         "Diagnóstico do terminal: PATH, cores, ícones e Tab",

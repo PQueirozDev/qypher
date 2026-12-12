@@ -11,6 +11,7 @@ mod repl;
 mod term;
 mod triage;
 mod ui;
+mod update;
 
 use args::{Command, FailOn, ScanArgs, SourceArgs};
 use scanner_core::presets::{self, ScanMode, ScanOptions};
@@ -430,12 +431,28 @@ pub(crate) fn write_stdout_json(bytes: &[u8]) -> Result<(), String> {
 
 #[tokio::main]
 async fn main() {
+    update::cleanup();
     let parsed = match args::parse(std::env::args().skip(1)) {
         Ok(Command::Menu) if repl::available() => std::process::exit(repl::run().await),
         other => other,
     };
     let code = match parsed {
-        Ok(command) => run(command).await,
+        Ok(command) => {
+            // Aviso de versão nova ao fim de auditorias e relatórios (no stderr, só em terminal).
+            let notify = matches!(
+                command,
+                Command::Scan(_) | Command::Source(_) | Command::View(_) | Command::History(_)
+            );
+            let refresh = notify.then(update::refresh_in_background).flatten();
+            let code = run(command).await;
+            if let Some(task) = refresh {
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(300), task).await;
+            }
+            if let Some(text) = notify.then(update::notice).flatten() {
+                eprintln!("\n{text}");
+            }
+            code
+        }
         Err(e) => {
             eprintln!("qypher: {e}");
             EXIT_ERROR
@@ -471,6 +488,7 @@ async fn run(command: Command) -> i32 {
         Command::Prompt(a) => commands::prompt(a).unwrap_or_else(report_error),
         Command::Doctor => commands::doctor().unwrap_or_else(report_error),
         Command::Triage(a) => commands::triage(a).unwrap_or_else(report_error),
+        Command::Update(check) => update::run(check).await.unwrap_or_else(report_error),
     }
 }
 

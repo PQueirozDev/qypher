@@ -109,6 +109,11 @@ const SLASH: &[Slash] = &[
         about: "Sem arquivos: compara a última auditoria com a anterior do mesmo site",
     },
     Slash {
+        name: "/atualizar",
+        usage: "",
+        about: "Baixa e instala a versão nova do qypher",
+    },
+    Slash {
         name: "/diagnostico",
         usage: "",
         about: "PATH, cores, ícones e Tab",
@@ -992,6 +997,13 @@ async fn execute(line: &str, session: &mut Session, style: &Style) -> bool {
         "/prompt" => fix_prompt(&rest, style),
         "/historico" | "/histórico" | "/history" => history(&rest, style),
         "/diagnostico" | "/doctor" => run_argv(vec!["doctor".into()]).await,
+        "/atualizar" | "/update" => match crate::update::run(false).await {
+            Ok(_) => warn(
+                style,
+                "Se a versão mudou, feche e abra o qypher para usar a nova.",
+            ),
+            Err(e) => warn(style, &e),
+        },
         other => warn(
             style,
             &format!("Comando desconhecido: {other}. Digite / para ver a lista."),
@@ -1245,6 +1257,11 @@ pub async fn run() -> i32 {
     let style = Style::for_stream(Stream::Out);
     splash(&style);
     print!("{}", welcome(&style));
+    // Aviso de versão nova (resultado da última consulta) e consulta diária em segundo plano.
+    if let Some(text) = crate::update::notice() {
+        warn(&style, &text.replace("qypher atualizar", "/atualizar"));
+    }
+    let _ = crate::update::refresh_in_background();
     let mut session = Session {
         mode: Mode::Quick,
         history: vec![],
