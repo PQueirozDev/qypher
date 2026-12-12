@@ -1,5 +1,16 @@
 # Changelog
 
+## Não lançado
+
+- **Achados mais completos:** severidade Crítica, confiança (confirmado, observado, suspeita), parâmetro afetado, categoria real (Exposição, Segredos, API, Cabeçalhos, TLS…), explicação do risco e CVSS 3.1 calculado onde o vetor é justificável (arquivos sensíveis expostos). Relatórios antigos continuam legíveis e a comparação com o histórico não muda.
+- **Triagem:** `qypher triagem <ID> falso-positivo|confirmado|corrigido|aberto` marca um achado neste computador. Falsos positivos e corrigidos saem da nota e do plano de correção nas próximas auditorias e em `qypher view`.
+- **Rastreamento controlado na varredura profunda:** segue links da própria origem (profundidade 2, até 20 páginas), pula links que mudam estado (logout, excluir, comprar) e arquivos estáticos, nunca envia formulários. Monta um inventário de páginas, endpoints, formulários (sem valores) e parâmetros, visível em `/inventario`.
+- **APIs:** a especificação OpenAPI/Swagger exposta é lida; aponta API sem esquema de segurança, rotas que parecem protegidas respondendo dados sem credencial (só GET) e respostas com campos sensíveis, sempre sem mostrar valores.
+- **Tecnologias:** versões pelos banners dos bundles (jQuery, Bootstrap, Vue, React, AngularJS, Lodash, Moment, Handlebars, DOMPurify), CMS e frameworks (WordPress, Next.js, Nuxt, Drupal, Joomla, Shopify, Laravel, Django, ASP.NET). Com `--allow-osv`, consulta a base pública OSV enviando só nome e versão.
+- **Segredos:** `client_secret`, segredo de JWT, senha de SMTP e URL `smtp://` com credencial. Chaves públicas (Google `AIza`, Stripe `pk_live`) viram aviso informativo para restringir, não segredo vazado. A confiança do achado segue a da regra.
+- **Ritmo e ruído:** pausa global depois de um 429 em qualquer fase (Retry-After em segundos ou data, até 10 s); achados não se repetem a cada redirecionamento; TLS testado uma vez por host; certificado vencido é Alta e perto de vencer sobe de Baixa para Média em 7 dias; números de versão deixam de parecer IP interno.
+- **Relatórios HTML e PDF em 10 seções:** resumo executivo, ativo, escopo e autorização (como e quando foi declarada), metodologia, achados, classificação de riscos, evidências, recomendações, plano de remediação priorizado com prazos e limitações. A declaração de autorização fica registrada no relatório e em `autorizacoes.jsonl` na pasta de dados.
+
 ## 0.1.8
 
 - **O Qypher passa a ser só terminal.** O aplicativo desktop deixa de ser distribuído: as releases trazem apenas o CLI `qypher`. Quem usa o app continua na 0.1.7, que não recebe esta versão pela atualização automática; para seguir, instale o CLI.

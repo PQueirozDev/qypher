@@ -212,6 +212,7 @@ impl Style {
     /// Selo da severidade: ` ALTA ` em fundo vermelho, ` MÉDIA ` laranja…
     pub fn badge(&self, severity: &Severity) -> String {
         let (code, label) = match severity {
+            Severity::Critical => ("1;97;45", "CRÍTICA"),
             Severity::High => ("1;30;41", "ALTA"),
             Severity::Medium => ("1;30;43", "MÉDIA"),
             Severity::Low => ("1;30;46", "BAIXA"),
@@ -283,6 +284,7 @@ impl Style {
     }
     fn severity_color(severity: &Severity) -> &'static str {
         match severity {
+            Severity::Critical => "1;35",
             Severity::High => "1;31",
             Severity::Medium => "1;33",
             Severity::Low => "36",
@@ -429,6 +431,7 @@ fn ui_count(n: usize) -> String {
 
 pub fn severity_name(severity: &Severity) -> &'static str {
     match severity {
+        Severity::Critical => "crítica",
         Severity::High => "alta",
         Severity::Medium => "média",
         Severity::Low => "baixa",
@@ -438,6 +441,7 @@ pub fn severity_name(severity: &Severity) -> &'static str {
 
 fn severity_title(severity: &Severity) -> &'static str {
     match severity {
+        Severity::Critical => "CRÍTICA",
         Severity::High => "ALTA",
         Severity::Medium => "MÉDIA",
         Severity::Low => "BAIXA",
@@ -448,6 +452,7 @@ fn severity_title(severity: &Severity) -> &'static str {
 
 pub fn rank(severity: &Severity) -> u8 {
     match severity {
+        Severity::Critical => 5,
         Severity::High => 4,
         Severity::Medium => 3,
         Severity::Low => 2,
@@ -676,6 +681,21 @@ pub fn finding(style: &Style, f: &Finding, icon: Option<String>) -> String {
         style.bold(&printable(&f.title, 300))
     );
     out.push_str(&style.dim(&style.wrap(&printable(&f.location, 600), 2)));
+    let mut facts = vec![
+        format!("ID {}", f.id.chars().take(8).collect::<String>()),
+        f.category.clone(),
+        format!("confiança: {}", f.confidence.label()),
+    ];
+    if let Some(p) = &f.parameter {
+        facts.push(format!("parâmetro: {}", printable(p, 80)));
+    }
+    if let Some(c) = &f.cvss {
+        facts.push(format!("CVSS {:.1}", c.score));
+    }
+    if f.status != scanner_core::FindingStatus::Open {
+        facts.push(f.status.label().into());
+    }
+    out.push_str(&style.dim(&style.wrap(&facts.join(&format!(" {} ", style.icons.bullet)), 2)));
     if !f.evidence.is_empty() {
         out.push_str(&style.wrap(&printable(&f.evidence, 300), 2));
     }
@@ -694,6 +714,65 @@ pub fn finding(style: &Style, f: &Finding, icon: Option<String>) -> String {
     if !tags.is_empty() {
         out.push_str(&style.dim(&style.wrap(&tags.join(&format!(" {} ", style.icons.bullet)), 2)));
     }
+    out
+}
+
+/// Inventário da varredura profunda, para `/inventario`.
+pub fn inventory(style: &Style, inv: &scanner_core::Inventory) -> String {
+    if inv.is_empty() {
+        return format!(
+            "{}\n",
+            style
+                .dim("  Inventário vazio: rode uma /profunda para rastrear páginas e formulários.")
+        );
+    }
+    let mut out = String::new();
+    let line = |label: &str, items: Vec<String>| -> String {
+        let mut s = format!(
+            "  {} {}\n",
+            style.bold(label),
+            style.dim(&format!("({})", items.len()))
+        );
+        for item in items.iter().take(15) {
+            s.push_str(&format!("    {}\n", printable(item, 160)));
+        }
+        if items.len() > 15 {
+            s.push_str(&style.dim(&format!("    … e mais {}\n", items.len() - 15)));
+        }
+        s
+    };
+    out.push_str(&line("Páginas", inv.pages.clone()));
+    out.push_str(&line(
+        "Endpoints",
+        inv.endpoints
+            .iter()
+            .map(|e| format!("{} {}", e.method, e.url))
+            .collect(),
+    ));
+    out.push_str(&line(
+        "Formulários",
+        inv.forms
+            .iter()
+            .map(|f| format!("{} {} [{}]", f.method, f.action, f.fields.join(", ")))
+            .collect(),
+    ));
+    out.push_str(&line(
+        "Parâmetros",
+        inv.parameters
+            .iter()
+            .map(|p| format!("{} ({} {}, {})", p.name, p.method, p.endpoint, p.source))
+            .collect(),
+    ));
+    out.push_str(&line(
+        "Tecnologias",
+        inv.technologies
+            .iter()
+            .map(|t| match &t.version {
+                Some(v) => format!("{} {v} ({})", t.name, t.source),
+                None => format!("{} ({})", t.name, t.source),
+            })
+            .collect(),
+    ));
     out
 }
 
@@ -929,6 +1008,8 @@ mod tests {
             discovery: true,
             active_checks: false,
             external_hosts: vec![],
+            allow_osv: false,
+            authorization: None,
         });
         scan.request_count = 57;
         scan.log(

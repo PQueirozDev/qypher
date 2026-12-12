@@ -69,6 +69,11 @@ const SLASH: &[Slash] = &[
         about: "Mostra um achado por completo",
     },
     Slash {
+        name: "/inventario",
+        usage: "",
+        about: "Páginas, formulários, parâmetros e tecnologias da última auditoria",
+    },
+    Slash {
         name: "/relatorio",
         usage: "html | pdf | json | sarif [arquivo]",
         about: "Salva a última auditoria",
@@ -946,6 +951,13 @@ async fn execute(line: &str, session: &mut Session, style: &Style) -> bool {
                     Some(f) => print!("{}", detail(style, n, f)),
                     None => warn(style, &format!("Não há achado #{n}.")),
                 },
+            }
+        }
+        "/inventario" | "/inventário" | "/inventory" => {
+            let last = LAST.lock().unwrap();
+            match last.as_ref() {
+                None => warn(style, "Nenhuma auditoria nesta sessão ainda."),
+                Some(last) => print!("{}", ui::inventory(style, &last.scan.inventory)),
             }
         }
         "/relatorio" | "/report" => report(rest, style),

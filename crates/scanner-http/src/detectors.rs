@@ -285,7 +285,7 @@ pub fn registry() -> Vec<Box<dyn Detector>> {
                         "A resposta traz X-Debug-Token/X-Debug-Token-Link (Symfony Profiler). O valor não foi guardado nem acessado.",
                         "O profiler registra cada pedido com cabeçalhos, sessão, variáveis de ambiente e consultas ao banco; o link do token costuma abrir esses detalhes para qualquer visitante.",
                         "Desligue o modo de depuração e o WebProfilerBundle em produção (APP_ENV=prod, APP_DEBUG=0).",HEADERS_REF);
-                    f.confidence = "confirmed".into();
+                    f.confidence = scanner_core::Confidence::Confirmed;
                     f
                 })
             },
@@ -335,7 +335,10 @@ pub fn registry() -> Vec<Box<dyn Detector>> {
         Box::new(NativeDetector {
             id: "tls.expiry",
             run: |o| {
-                o.tls.as_ref().filter(|t|t.days_remaining <= 30).map(|t|Finding::new("tls.expiry",o,"Certificado próximo do vencimento",Severity::Low,
+                // Vencido: alta (o navegador bloqueia); até 7 dias: média; até 30: baixa.
+                o.tls.as_ref().filter(|t|t.days_remaining <= 30).map(|t|Finding::new("tls.expiry",o,
+                    if t.days_remaining < 0 { "Certificado vencido" } else { "Certificado próximo do vencimento" },
+                    if t.days_remaining < 0 { Severity::High } else if t.days_remaining <= 7 { Severity::Medium } else { Severity::Low },
             &format!("Certificado leaf expira em {} ({} dias).",t.expires_at,t.days_remaining),"Expiração pode causar indisponibilidade e falhas de conexão segura.",
             "Renove o certificado e automatize a renovação com monitoramento. Não desabilite validação de TLS.",ASVS_REF))
             },
@@ -559,6 +562,36 @@ mod tests {
             tls_probe: None,
         }
     }
+    #[test]
+    fn certificate_expiry_severity_grows_as_the_date_approaches() {
+        for (days, expected) in [
+            (-1, Some(Severity::High)),
+            (5, Some(Severity::Medium)),
+            (20, Some(Severity::Low)),
+            (90, None),
+        ] {
+            let mut o = observe("https://site.example/", 200, &[]);
+            o.tls = Some(scanner_core::TlsObservation {
+                certificate_sha256: String::new(),
+                expires_at: "2027-01-01T00:00:00Z".into(),
+                days_remaining: days,
+                issuer: String::new(),
+                key_algorithm: String::new(),
+                key_bits: 2048,
+                signature_algorithm: String::new(),
+                weak_signature: false,
+                validity_days: 90,
+                wildcard: false,
+            });
+            let found = analyze(&o)
+                .into_iter()
+                .flat_map(|c| c.findings)
+                .find(|f| f.detector_id == "tls.expiry")
+                .map(|f| f.severity);
+            assert_eq!(found, expected, "{days} dias");
+        }
+    }
+
     fn check<'a>(checks: &'a [CheckResult], id: &str) -> &'a CheckResult {
         checks
             .iter()

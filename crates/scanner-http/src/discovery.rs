@@ -536,10 +536,11 @@ pub(crate) async fn send(
     send_scoped(scan, client, cancel, id, method, target, target, origin).await
 }
 
-/// Como `send`, mas o escopo é conferido em `scope` (a mesma URL sem a query de teste). Só o
-/// teste de redirecionamento aberto usa: a política recusa parâmetros em qualquer outra URL.
+/// Como `send`, mas o escopo é conferido em `scope` (a mesma URL sem a query de teste). Os
+/// testes que mudam parâmetros (redirecionamento aberto, injeção) usam: a política recusa
+/// parâmetros em qualquer outra URL.
 #[allow(clippy::too_many_arguments)]
-async fn send_scoped(
+pub(crate) async fn send_scoped(
     scan: &mut Scan,
     client: &Client,
     cancel: &CancellationToken,
@@ -548,6 +549,23 @@ async fn send_scoped(
     target: &Url,
     scope: &Url,
     origin: Option<&str>,
+) -> Result<Option<Response>, String> {
+    let mut request = client.request(method, target.clone());
+    if let Some(origin) = origin {
+        request = request.header("Origin", origin);
+    }
+    dispatch(scan, cancel, id, scope, request).await
+}
+
+/// Único ponto de saída das requisições ao site: confere escopo e orçamento, respeita o
+/// ritmo (`throttle`), envia e registra um eventual 429. Falha de rede vira verificação
+/// inconclusiva, nunca "sem achado".
+pub(crate) async fn dispatch(
+    scan: &mut Scan,
+    cancel: &CancellationToken,
+    id: &str,
+    scope: &Url,
+    request: reqwest::RequestBuilder,
 ) -> Result<Option<Response>, String> {
     if cancel.is_cancelled() {
         return Err("cancelled".into());
@@ -572,18 +590,18 @@ async fn send_scoped(
         ));
         return Ok(None);
     }
+    crate::throttle::wait_turn(scan, cancel).await?;
     scan.request_count += 1;
-    let mut request = client.request(method, target.clone());
-    if let Some(origin) = origin {
-        request = request.header("Origin", origin);
-    }
     let result = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("cancelled".into()),
         r = request.send() => r,
     };
     match result {
-        Ok(response) => Ok(Some(response)),
+        Ok(response) => {
+            crate::throttle::record(scan, response.status().as_u16(), response.headers());
+            Ok(Some(response))
+        }
         Err(_) => {
             scan.checks.push(check(
                 id,
@@ -608,8 +626,7 @@ fn exposure_finding(id: &str, target: &Url, e: &Exposure) -> Finding {
         e.fix,
         if e.severity == Severity::Info { A05_REF } else { WSTG_REF },
     );
-    f.category = "Exposição".into();
-    f.confidence = "confirmed".into();
+    f.confidence = scanner_core::Confidence::Confirmed;
     f.classification = "exposure".into();
     f
 }
@@ -619,21 +636,6 @@ fn exposure_finding(id: &str, target: &Url, e: &Exposure) -> Finding {
 const DISCOVERY_CONCURRENCY: usize = 4;
 /// Intervalo mínimo entre o início de dois pedidos do catálogo.
 const DISCOVERY_SPACING: Duration = Duration::from_millis(50);
-/// Pausa máxima pedida por `Retry-After` que respeitamos (o resto do catálogo segue mais lento).
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
-const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(2);
-
-/// `Retry-After` em segundos (a forma de data HTTP cai no padrão), limitado a 10 s.
-pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Duration {
-    headers
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or(DEFAULT_RETRY_AFTER)
-        .min(MAX_RETRY_AFTER)
-}
-
 async fn pause(cancel: &CancellationToken, duration: Duration) -> Result<(), String> {
     tokio::select! { biased;
         _ = cancel.cancelled() => Err("cancelled".into()),
@@ -678,7 +680,8 @@ async fn fetch_concurrent(
                 Ok(response) => {
                     let status = response.status().as_u16();
                     let away = redirects_away(&url, response.headers());
-                    let slow_down = (status == 429).then(|| retry_after(response.headers()));
+                    let slow_down =
+                        (status == 429).then(|| crate::throttle::retry_after(response.headers()));
                     match read_limited(response, BODY_LIMIT, &cancel).await {
                         Ok(body) => Fetched::Done {
                             status,
@@ -777,7 +780,7 @@ fn bundle_reservation(scripts: usize) -> usize {
 /// Ordem de corte do catálogo quando falta orçamento: alta primeiro.
 fn severity_rank(severity: &Severity) -> u8 {
     match severity {
-        Severity::High => 0,
+        Severity::Critical | Severity::High => 0,
         Severity::Medium => 1,
         Severity::Low => 2,
         Severity::Info => 3,
@@ -850,9 +853,13 @@ pub(crate) async fn exposures(
     }
     // Busca os caminhos planejados com concorrência limitada (gentil com o alvo).
     scan.request_count = scan.request_count.saturating_add(planned.len() as u16);
+    // Respeita uma pausa pedida antes (429 na página inicial, por exemplo).
+    crate::throttle::wait_turn(scan, cancel).await?;
     let (results, throttled) = fetch_concurrent(client, cancel, &planned).await?;
     let mut verbose_error_reported = false;
     if throttled {
+        // As fases seguintes também passam a ir devagar.
+        scan.pacing.throttled = true;
         scan.log(
             "discovery.throttled",
             "O alvo respondeu 429 (limite de taxa): a busca respeitou o Retry-After e passou a um pedido por vez. Caminhos com 429 ficam inconclusivos.",
@@ -918,8 +925,7 @@ pub(crate) async fn exposures(
                                 "Capture as exceções e devolva uma mensagem genérica com um identificador de erro; registre os detalhes só no log do servidor.",
                                 "OWASP WSTG-ERRH-01 Tratamento de erros — https://owasp.org/www-project-web-security-testing-guide/",
                             );
-                            f.category = "Exposição".into();
-                            f.confidence = "confirmed".into();
+                            f.confidence = scanner_core::Confidence::Confirmed;
                             f.classification = "exposure".into();
                             scan.findings.push(f.clone());
                             scan.checks.push(check(
@@ -1004,12 +1010,11 @@ async fn security_txt(
             None,
         ));
     } else {
-        let mut f = Finding::at(id, target.as_str(), "security.txt ausente", Severity::Info,
+        let f = Finding::at(id, target.as_str(), "security.txt ausente", Severity::Info,
             "/.well-known/security.txt não existe ou não tem o campo Contact.",
             "Pesquisadores que encontrarem uma falha não têm um canal claro para avisar, e o problema pode ficar sem correção.",
             "Publique /.well-known/security.txt com Contact e Expires, conforme a RFC 9116.",
             "RFC 9116 — https://www.rfc-editor.org/rfc/rfc9116");
-        f.category = "Exposição".into();
         scan.findings.push(f.clone());
         scan.checks.push(check(
             id,
@@ -1024,9 +1029,9 @@ async fn security_txt(
 
 /// Caminhos do robots.txt que sugerem áreas sensíveis.
 pub fn sensitive_robots_paths(body: &str) -> Vec<String> {
-    const WORDS: [&str; 12] = [
-        "admin", "backup", "private", "secret", "config", "internal", "staging", "dev", "test",
-        "api", "login", "db",
+    // "api", "test" e "dev" ficaram de fora: aparecem em quase todo robots.txt e geravam ruído.
+    const WORDS: [&str; 9] = [
+        "admin", "backup", "private", "secret", "config", "internal", "staging", "login", "db",
     ];
     let mut out: Vec<String> = body
         .lines()
@@ -1125,12 +1130,11 @@ async fn sitemap(
             LogLevel::Info,
         );
         let shown: Vec<_> = paths.iter().take(20).cloned().collect();
-        let mut f = Finding::at(id, target.as_str(), "Rotas públicas mapeadas pelo sitemap", Severity::Info,
+        let f = Finding::at(id, target.as_str(), "Rotas públicas mapeadas pelo sitemap", Severity::Info,
             &format!("{} rota(s) same-origin no sitemap.xml. Amostra: {}.", paths.len(), shown.join(", ")),
             "O sitemap revela a superfície pública da aplicação. É útil para SEO, mas também entrega aos atacantes um mapa das rotas, inclusive áreas que você talvez não quisesse divulgar.",
             "Confirme que nenhuma rota administrativa, de teste ou interna aparece no sitemap. Áreas sensíveis devem exigir autenticação, não depender de ocultação.",
             WSTG_REF);
-        f.category = "Exposição".into();
         scan.findings.push(f.clone());
         scan.checks.push(check(
             id,
@@ -1186,12 +1190,11 @@ async fn robots(
             None,
         ));
     } else {
-        let mut f = Finding::at(id, target.as_str(), "robots.txt aponta para áreas sensíveis", Severity::Info,
+        let f = Finding::at(id, target.as_str(), "robots.txt aponta para áreas sensíveis", Severity::Info,
             &format!("Caminhos em Disallow: {}.", paths.join(", ")),
             "robots.txt é público e não protege nada: ele funciona como um mapa das áreas que o dono prefere esconder.",
             "Proteja essas áreas com autenticação em vez de depender do robots.txt e evite listar caminhos reveladores.",
             WSTG_REF);
-        f.category = "Exposição".into();
         scan.findings.push(f.clone());
         scan.checks.push(check(
             id,
@@ -1217,24 +1220,9 @@ pub async fn open_redirect(
     cancel: &CancellationToken,
 ) -> Result<(), String> {
     const ID: &str = "active.open-redirect";
-    // Links que podem mudar algo no site nunca são chamados, nem sem sessão.
-    const RISKY: [&str; 12] = [
-        "delete",
-        "remove",
-        "destroy",
-        "excluir",
-        "apagar",
-        "remover",
-        "cancel",
-        "unsubscribe",
-        "descadastr",
-        "purchase",
-        "comprar",
-        "pagar",
-    ];
     for (link, param) in candidates {
-        let path = link.path().to_ascii_lowercase();
-        if RISKY.iter().any(|w| path.contains(w)) {
+        // Links que podem mudar algo no site nunca são chamados, nem sem sessão.
+        if crate::crawl::changes_state(link.path()) {
             continue;
         }
         // Só o parâmetro de redirecionamento, com o domínio de teste; os demais valores do
@@ -1277,7 +1265,6 @@ pub async fn open_redirect(
                 "Só redirecione para caminhos da própria aplicação (comece com / e recuse // e esquemas) ou para uma lista fixa de destinos.",
                 "OWASP Unvalidated Redirects and Forwards Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html",
             );
-            f.category = "Teste ativo".into();
             f.classification = "vulnerability".into();
             scan.findings.push(f.clone());
             scan.checks.push(check(
@@ -1343,8 +1330,7 @@ pub async fn active(
                     },
                     "Compare o Origin recebido com uma allowlist fixa no servidor, nunca devolva o valor recebido, não aceite null e envie Vary: Origin.",
                     CORS_REF);
-                f.category = "Teste ativo".into();
-                f.confidence = "observed".into();
+                f.confidence = scanner_core::Confidence::Firm;
                 f.classification = "configuration".into();
                 f.detector_version = "1.0.1".into();
                 scan.findings.push(f.clone());
@@ -1389,12 +1375,11 @@ pub async fn active(
                 None,
             ));
         } else {
-            let mut f = Finding::at(id, url.as_str(), "Métodos HTTP de escrita ou diagnóstico anunciados", Severity::Low,
+            let f = Finding::at(id, url.as_str(), "Métodos HTTP de escrita ou diagnóstico anunciados", Severity::Low,
                 &format!("OPTIONS anuncia: {}. Os métodos não foram executados.", risky.join(", ")),
                 "Se esses métodos não exigirem autenticação, permitem alterar ou apagar recursos. O anúncio sozinho não prova que funcionam sem login.",
                 "Permita só os métodos que a aplicação usa (em geral GET, POST, HEAD) e exija autenticação e autorização nos de escrita.",
                 A05_REF);
-            f.category = "Teste ativo".into();
             scan.findings.push(f.clone());
             scan.checks.push(check(
                 id,
@@ -1421,8 +1406,7 @@ pub async fn active(
                 "O servidor devolve os cabeçalhos do pedido, o que pode expor cookies HttpOnly e credenciais de proxy em ataques combinados (Cross-Site Tracing).",
                 "Desative TRACE (Apache: TraceEnable off; nginx já recusa por padrão).",
                 A05_REF);
-            f.category = "Teste ativo".into();
-            f.confidence = "confirmed".into();
+            f.confidence = scanner_core::Confidence::Confirmed;
             scan.findings.push(f.clone());
             scan.checks.push(check(
                 id,
@@ -1461,8 +1445,7 @@ pub async fn active(
                 "Qualquer visitante pode listar todos os tipos, consultas e mutações da API, inclusive campos internos e administrativos, o que facilita encontrar falhas de autorização.",
                 "Desative a introspecção em produção (Apollo: introspection: false; graphql-yoga/Helix: plugin de bloqueio) ou exija autenticação para ela.",
                 "OWASP GraphQL Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html");
-            f.category = "Teste ativo".into();
-            f.confidence = "confirmed".into();
+            f.confidence = scanner_core::Confidence::Confirmed;
             f.classification = "exposure".into();
             scan.findings.push(f.clone());
             scan.checks.push(check(
@@ -1494,52 +1477,11 @@ async fn send_json(
     target: &Url,
     body: &'static str,
 ) -> Result<Option<Response>, String> {
-    if cancel.is_cancelled() {
-        return Err("cancelled".into());
-    }
-    if scan.config.check_url(target).is_err() {
-        scan.checks.push(check(
-            id,
-            target,
-            CheckStatus::NotRun,
-            "Caminho fora do prefixo autorizado.",
-            None,
-        ));
-        return Ok(None);
-    }
-    if scan.request_count >= scan.config.max_requests {
-        scan.checks.push(check(
-            id,
-            target,
-            CheckStatus::NotRun,
-            "Orçamento de requisições esgotado.",
-            None,
-        ));
-        return Ok(None);
-    }
-    scan.request_count += 1;
     let request = client
         .post(target.clone())
         .header("content-type", "application/json")
         .body(body);
-    let result = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err("cancelled".into()),
-        r = request.send() => r,
-    };
-    match result {
-        Ok(response) => Ok(Some(response)),
-        Err(_) => {
-            scan.checks.push(check(
-                id,
-                target,
-                CheckStatus::Error,
-                "Falha de rede ou timeout; resultado inconclusivo.",
-                None,
-            ));
-            Ok(None)
-        }
-    }
+    dispatch(scan, cancel, id, target, request).await
 }
 
 #[cfg(test)]
@@ -1785,22 +1727,6 @@ $db_pass = 'x';
         assert!(!NotFoundBaseline::new(404, spa).matches(200, spa));
     }
 
-    #[test]
-    fn retry_after_is_parsed_and_capped() {
-        use reqwest::header::{HeaderMap, HeaderValue};
-        let mut h = HeaderMap::new();
-        assert_eq!(retry_after(&h), DEFAULT_RETRY_AFTER);
-        h.insert("retry-after", HeaderValue::from_static("3"));
-        assert_eq!(retry_after(&h), Duration::from_secs(3));
-        h.insert("retry-after", HeaderValue::from_static("3600"));
-        assert_eq!(retry_after(&h), MAX_RETRY_AFTER);
-        h.insert(
-            "retry-after",
-            HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"),
-        );
-        assert_eq!(retry_after(&h), DEFAULT_RETRY_AFTER);
-    }
-
     #[tokio::test]
     async fn rate_limited_target_slows_the_catalog_down() {
         use std::sync::{
@@ -1878,5 +1804,14 @@ Connection: close
             vec!["/admin/", "/api/v1/internal"]
         );
         assert!(sensitive_robots_paths("Disallow: /\n").is_empty());
+    }
+
+    #[test]
+    fn robots_noise_words_are_ignored() {
+        let robots = "User-agent: *\nDisallow: /api/\nDisallow: /test/\nDisallow: /dev/\nDisallow: /admin/\nDisallow: /backup.zip";
+        assert_eq!(
+            sensitive_robots_paths(robots),
+            vec!["/admin/", "/backup.zip"]
+        );
     }
 }

@@ -1,5 +1,7 @@
 pub mod analysis;
+mod api;
 mod backends;
+mod crawl;
 pub mod detectors;
 pub mod discovery;
 pub mod dns;
@@ -8,6 +10,8 @@ pub mod page;
 pub mod passive;
 pub mod probes;
 pub mod software;
+mod tech;
+mod throttle;
 pub mod tls;
 use chrono::{DateTime, Utc};
 use reqwest::{header::HeaderMap, redirect::Policy, Client};
@@ -126,8 +130,7 @@ fn record_invalid_certificate(scan: &mut Scan, url: &Url, problem: &str) {
         "Renove ou corrija o certificado (Let's Encrypt é gratuito), sirva a cadeia intermediária completa e confira se o nome do site consta no certificado.",
         "OWASP WSTG-CRYP-01 — https://owasp.org/www-project-web-security-testing-guide/",
     );
-    finding.category = "TLS".into();
-    finding.confidence = "confirmed".into();
+    finding.confidence = scanner_core::Confidence::Confirmed;
     scan.checks.push(CheckResult {
         detector_id: "tls.invalid-certificate".into(),
         detector_version: "1.0.0".into(),
@@ -421,6 +424,7 @@ pub async fn run(
     progress: impl Fn(&Scan) + Send + Sync,
 ) -> Scan {
     let result = execute(&mut scan, &cancel, &progress).await;
+    dedupe(&mut scan.findings);
     match result {
         Ok(()) => {
             scan.status = ScanStatus::Completed;
@@ -456,6 +460,23 @@ pub async fn run(
     scan
 }
 
+/// Mesmo detector já achou algo na mesma origem (esquema, host e porta).
+fn already_seen_on_origin(findings: &[Finding], candidate: &Finding) -> bool {
+    let origin = |location: &str| Url::parse(location).ok().map(|u| u.origin());
+    let wanted = origin(&candidate.location);
+    findings.iter().any(|f| {
+        f.detector_id == candidate.detector_id
+            && f.parameter == candidate.parameter
+            && origin(&f.location) == wanted
+    })
+}
+
+/// Remove achados repetidos (mesmo ID), mantendo o primeiro.
+fn dedupe(findings: &mut Vec<Finding>) {
+    let mut seen = std::collections::BTreeSet::new();
+    findings.retain(|f| seen.insert(f.id.clone()));
+}
+
 async fn execute(
     scan: &mut Scan,
     cancel: &CancellationToken,
@@ -482,6 +503,7 @@ async fn execute(
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
+        throttle::wait_turn(scan, cancel).await?;
         scan.request_count += 1;
         scan.log(
             "http.request",
@@ -515,6 +537,7 @@ async fn execute(
                 .into());
             }
         };
+        throttle::record(scan, response.status().as_u16(), response.headers());
         let tls = response
             .extensions()
             .get::<reqwest::tls::TlsInfo>()
@@ -541,6 +564,11 @@ async fn execute(
         let tls_probe = if scan.config.active_checks
             && url.scheme() == "https"
             && tls.is_some()
+            // Uma vez por host: os saltos dentro do mesmo site falam com o mesmo servidor TLS.
+            && !scan.observations.iter().any(|o| {
+                o.tls_probe.is_some()
+                    && Url::parse(&o.url).is_ok_and(|u| u.host_str() == url.host_str())
+            })
             && scan.request_count.saturating_add(tls::PROBE_CONNECTIONS) <= scan.config.max_requests
         {
             if let Ok(resolved) = resolve_checked(&url, &scan.config, cancel).await {
@@ -595,8 +623,13 @@ async fn execute(
                 check.reason = "Cabeçalhos Set-Cookie fora do padrão ou acima de 64; análise de cookies inconclusiva.".into();
             }
         }
-        scan.findings
-            .extend(checks.iter().flat_map(|c| c.findings.clone()));
+        // Um mesmo detector na mesma origem conta uma vez: os saltos de redirecionamento
+        // dentro do site repetiriam o achado do cabeçalho ou cookie em cada endereço.
+        for finding in checks.iter().flat_map(|c| c.findings.iter()) {
+            if !already_seen_on_origin(&scan.findings, finding) {
+                scan.findings.push(finding.clone());
+            }
+        }
         scan.checks.extend(checks);
         scan.log(
             "http.response",
@@ -606,6 +639,7 @@ async fn execute(
             ),
             LogLevel::Info,
         );
+        tech::remember(scan, tech::from_response(&observation));
         scan.observations.push(observation);
         progress(scan);
         if response.status().is_redirection() {
@@ -751,6 +785,7 @@ async fn deep_checks(
                 let complete = body.complete;
                 let body = String::from_utf8_lossy(&body.bytes);
                 let findings = page::analyze(&body, url);
+                tech::remember(scan, tech::from_html(&body));
                 scripts = page::same_origin_scripts(&body, url);
                 external_scripts = page::external_script_hosts(&body, url);
                 redirects = page::redirect_candidates(&body, url);
@@ -777,10 +812,22 @@ async fn deep_checks(
                 not_applicable: false,
             });
                 scan.findings.extend(findings);
+                // Rastreamento: as outras páginas do site entram no inventário e na
+                // análise; scripts achados nelas também passam pela busca de segredos.
+                let more = crawl::crawl(scan, url, &body, client, cancel).await?;
+                for script in more {
+                    if !scripts.contains(&script) {
+                        scripts.push(script);
+                    }
+                }
+                progress(scan);
             }
         }
         dns::dangling_scripts(scan, url, &external_scripts, cancel).await?;
         discovery::exposures(scan, url, client, &scripts, &mut hints, cancel, progress).await?;
+        api::assess(scan, url, client, cancel).await?;
+        tech::correlate(scan, url.as_str(), cancel).await?;
+        progress(scan);
         if !hints.is_empty() || !scan.config.external_hosts.is_empty() {
             backends::check_all(scan, &hints, cancel).await?;
             progress(scan);
@@ -836,6 +883,8 @@ mod tests {
             discovery: false,
             active_checks: false,
             external_hosts: vec![],
+            allow_osv: false,
+            authorization: None,
         }
     }
     #[tokio::test]
@@ -976,7 +1025,7 @@ mod tests {
             .unwrap();
         assert_eq!(cors.severity, Severity::Medium);
         assert_eq!(cors.classification, "configuration");
-        assert_eq!(cors.confidence, "observed");
+        assert_eq!(cors.confidence, scanner_core::Confidence::Firm);
         assert!(s.request_count <= MAX_REQUESTS);
     }
     #[tokio::test]
@@ -1078,6 +1127,164 @@ mod tests {
         });
         (url, seen, task)
     }
+    #[tokio::test]
+    async fn crawl_builds_inventory_and_skips_risky_and_static_links() {
+        let (url, seen, task) = routed_fixture(|path| match path {
+            "/" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<a href=\"/produtos?id=7&cat=livros\">p</a><a href=\"/sobre\">s</a><a href=\"/logout\">x</a><a href=\"/conta/excluir\">e</a><a href=\"/foto.png\">f</a><a href=\"https://outro.example/\">o</a>",
+            "/produtos" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<form method=\"post\" action=\"/login\"><input name=\"email\"><input type=\"password\" name=\"senha\"></form><a href=\"/produtos/detalhe\">d</a>",
+            "/sobre" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<form action=\"/busca\"><input name=\"q\"></form>",
+            "/produtos/detalhe" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<a href=\"/fundo\">f</a>",
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.max_requests = 200;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let seen = seen.lock().unwrap().clone();
+        for never in ["/logout", "/conta/excluir", "/foto.png"] {
+            assert!(
+                !seen.iter().any(|p| p == never),
+                "{never} foi pedido: {seen:?}"
+            );
+        }
+        // Profundidade 2: /fundo (nível 3) não é visitado.
+        assert!(!seen.iter().any(|p| p == "/fundo"), "{seen:?}");
+        // Cada página uma vez só, e sem query (a política recusa parâmetros).
+        assert_eq!(
+            seen.iter().filter(|p| p.starts_with("/produtos")).count(),
+            2
+        );
+        assert!(!seen.iter().any(|p| p.contains('?')), "{seen:?}");
+        let inv = &s.inventory;
+        assert!(inv.pages.iter().any(|p| p.ends_with("/produtos")));
+        assert!(inv.pages.iter().any(|p| p.ends_with("/produtos/detalhe")));
+        assert!(inv.forms.iter().any(|f| f.method == "POST" && f.password));
+        assert!(inv
+            .parameters
+            .iter()
+            .any(|p| p.name == "id" && p.sample == "7"));
+        assert!(inv
+            .parameters
+            .iter()
+            .any(|p| p.name == "q" && p.source == "form"));
+        assert!(!inv.parameters.iter().any(|p| p.name == "senha"));
+        assert!(s
+            .checks
+            .iter()
+            .any(|c| c.detector_id == "crawl.pages" && c.status == CheckStatus::Passed));
+        assert!(s.request_count <= 200);
+    }
+
+    #[tokio::test]
+    async fn api_spec_is_read_and_unauthenticated_data_is_reported_without_values() {
+        let (url, seen, task) = routed_fixture(|path| match path {
+            "/" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\nok",
+            "/openapi.json" => "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"openapi\":\"3.0.0\",\"paths\":{\"/api/users\":{\"get\":{}},\"/api/users/{id}\":{\"get\":{},\"delete\":{}},\"/api/products\":{\"get\":{}}}}",
+            "/api/users" => "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n[{\"id\":1,\"email\":\"ana@exemplo.com\",\"password\":\"segredo123\"},{\"id\":2,\"email\":\"bia@exemplo.com\",\"password\":\"x\"}]",
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.max_requests = 200;
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        let ids: Vec<_> = s.findings.iter().map(|f| f.detector_id.as_str()).collect();
+        for id in [
+            "api.openapi-no-auth",
+            "api.unauthenticated-endpoint",
+            "api.excessive-data",
+        ] {
+            assert!(ids.contains(&id), "{id} ausente: {ids:?}");
+        }
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            !seen.iter().any(|p| p.contains('{') || p.contains("%7B")),
+            "{seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|p| p == "/api/products"),
+            "rota sem nome protegido: {seen:?}"
+        );
+        assert!(s
+            .inventory
+            .endpoints
+            .iter()
+            .any(|e| e.method == "DELETE" && e.url.ends_with("/api/users/{id}")));
+        let dump = serde_json::to_string(&s).unwrap();
+        for value in ["ana@exemplo.com", "segredo123"] {
+            assert!(!dump.contains(value), "valor da resposta vazou: {value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn crawl_spends_only_a_fraction_of_the_budget() {
+        fn route(path: &str) -> &'static str {
+            match path {
+                "/" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<a href=\"/a\">a</a><a href=\"/b\">b</a><a href=\"/c\">c</a><a href=\"/d\">d</a><a href=\"/e\">e</a>",
+                _ => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\nok",
+            }
+        }
+        let (url, seen, task) = routed_fixture(route).await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.max_requests = 20; // 19 restantes / 8 = no máximo 2 páginas do rastreamento.
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        let seen = seen.lock().unwrap().clone();
+        let crawled = ["/a", "/b", "/c", "/d", "/e"]
+            .iter()
+            .filter(|p| seen.iter().any(|s| s == *p))
+            .count();
+        assert!(crawled <= 2, "{seen:?}");
+        assert!(s.request_count <= 20);
+    }
+
+    #[tokio::test]
+    async fn a_429_on_the_page_pauses_the_next_phase() {
+        let (url, _seen, task) = routed_fixture(|path| match path {
+            "/" => "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Type: text/html\r\nConnection: close\r\n\r\nlento",
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        })
+        .await;
+        let mut c = config(url);
+        c.discovery = true;
+        c.max_requests = 8;
+        let start = std::time::Instant::now();
+        let s = run(Scan::new(c), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert!(s.logs.iter().any(|l| l.event == "http.throttled"));
+        assert!(
+            start.elapsed() >= Duration::from_millis(900),
+            "a fase seguinte esperou o Retry-After"
+        );
+    }
+
+    #[tokio::test]
+    async fn same_origin_redirect_hops_do_not_repeat_findings() {
+        let (url, _seen, task) = routed_fixture(|path| match path {
+            "/" => "HTTP/1.1 302 Found\r\nLocation: /inicio\r\nSet-Cookie: sessao=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            _ => "HTTP/1.1 200 OK\r\nSet-Cookie: sessao=2\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        })
+        .await;
+        let s = run(Scan::new(config(url)), CancellationToken::new(), |_| {}).await;
+        task.abort();
+        assert_eq!(s.status, ScanStatus::Completed, "{:?}", s.error);
+        assert_eq!(s.observations.len(), 2);
+        let cookies = s
+            .findings
+            .iter()
+            .filter(|f| f.detector_id == "cookies.attributes")
+            .count();
+        assert_eq!(cookies, 1, "{:#?}", s.findings);
+        let ids: std::collections::BTreeSet<_> = s.findings.iter().map(|f| &f.id).collect();
+        assert_eq!(ids.len(), s.findings.len(), "sem IDs repetidos");
+    }
+
     #[tokio::test]
     async fn redirect_out_of_scope_is_never_requested() {
         let (url,task)=fixture("HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\n\r\n").await;

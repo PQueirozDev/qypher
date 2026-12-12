@@ -654,6 +654,105 @@ fn public_env_secret(text: &str, found: &mut Vec<SecretMatch>) {
     }
 }
 
+/// Segredo atribuído a um nome conhecido (`client_secret: "…"`, `JWT_SECRET=…`,
+/// `SMTP_PASSWORD=…`). Em código (`nome: valor`) o valor tem de estar entre aspas, para
+/// não confundir com referência a variável (`clientSecret: cfg.secret`). Exige tamanho e
+/// entropia e ignora placeholders.
+fn named_secret(text: &str, found: &mut Vec<SecretMatch>) {
+    const NAMES: [(&str, &str, &str, usize, f64); 9] = [
+        (
+            "client_secret",
+            "client secret OAuth",
+            "leaks.client-secret",
+            16,
+            3.5,
+        ),
+        (
+            "clientsecret",
+            "client secret OAuth",
+            "leaks.client-secret",
+            16,
+            3.5,
+        ),
+        (
+            "jwt_secret",
+            "segredo de assinatura JWT",
+            "leaks.jwt-secret",
+            16,
+            3.5,
+        ),
+        (
+            "jwtsecret",
+            "segredo de assinatura JWT",
+            "leaks.jwt-secret",
+            16,
+            3.5,
+        ),
+        ("smtp_password", "senha SMTP", "leaks.smtp-password", 8, 2.5),
+        ("smtp_pass", "senha SMTP", "leaks.smtp-password", 8, 2.5),
+        ("mail_password", "senha SMTP", "leaks.smtp-password", 8, 2.5),
+        (
+            "email_host_password",
+            "senha SMTP",
+            "leaks.smtp-password",
+            8,
+            2.5,
+        ),
+        ("smtppassword", "senha SMTP", "leaks.smtp-password", 8, 2.5),
+    ];
+    let lower = text.to_ascii_lowercase();
+    for (name, label, rule, min_len, min_entropy) in NAMES {
+        if found.iter().any(|f| f.label == label) {
+            continue;
+        }
+        let mut from = 0;
+        while let Some(pos) = lower[from..].find(name) {
+            let start = from + pos;
+            from = start + name.len();
+            let bytes = lower.as_bytes();
+            // Nome inteiro: não pode estar colado a outra letra (ex.: `myjwt_secret_hint`).
+            let before_ok = start == 0 || !(bytes[start - 1].is_ascii_alphanumeric());
+            let after_ok = bytes
+                .get(from)
+                .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+            if !before_ok || !after_ok {
+                continue;
+            }
+            let rest = text[from..].trim_start_matches(['"', '\'', ' ']);
+            let (separator, rest) = match rest.as_bytes().first() {
+                Some(b':') => (':', &rest[1..]),
+                Some(b'=') => ('=', &rest[1..]),
+                _ => continue,
+            };
+            let rest = rest.trim_start_matches(' ');
+            let quoted = rest.starts_with(['"', '\'', '`']);
+            if separator == ':' && !quoted {
+                continue;
+            }
+            let value = after(rest.trim_start_matches(['"', '\'', '`']), 0, |b| {
+                !matches!(
+                    b,
+                    b'"' | b'\'' | b'`' | b' ' | b'\n' | b'\r' | b',' | b';' | b'}'
+                )
+            });
+            if value.len() >= min_len
+                && value.len() <= 512
+                && entropy(value) >= min_entropy
+                && !placeholder(value)
+            {
+                found.push(SecretMatch {
+                    label,
+                    rule,
+                    severity: Severity::High,
+                    confidence: "heuristic",
+                    masked: format!("{name}=…({} caracteres)", value.len()),
+                });
+                break;
+            }
+        }
+    }
+}
+
 /// Todos os tipos de segredo no texto, um por tipo. Não inclui chave PEM nem string de
 /// conexão (cada chamador trata esses casos com o contexto que tem).
 pub fn scan_text(text: &str) -> Vec<SecretMatch> {
@@ -667,7 +766,91 @@ pub fn scan_text(text: &str) -> Vec<SecretMatch> {
     }
     structured(text, &mut found);
     public_env_secret(text, &mut found);
+    named_secret(text, &mut found);
     found
+}
+
+/// Chaves públicas por desenho que convém restringir (não são segredo, mas sem restrição
+/// de domínio ou de API qualquer um usa a cota). Devolve rótulo e prefixo mascarado.
+pub fn public_keys(text: &str, firebase_context: bool) -> Vec<(&'static str, String)> {
+    let mut out = vec![];
+    for word in words(text) {
+        if placeholder(word) {
+            continue;
+        }
+        if let Some(body) = word.strip_prefix("AIza") {
+            if body.len() == 35
+                && body.bytes().all(token)
+                && !firebase_context
+                && !out.iter().any(|(l, _)| *l == "chave de API do Google")
+            {
+                out.push(("chave de API do Google", masked("AIza", word.len())));
+            }
+        } else if let Some(body) = word.strip_prefix("pk_live_") {
+            if (24..=255).contains(&body.len())
+                && body.bytes().all(alnum)
+                && !out.iter().any(|(l, _)| *l == "chave publicável do Stripe")
+            {
+                out.push(("chave publicável do Stripe", masked("pk_live_", word.len())));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod named_tests {
+    use super::*;
+
+    #[test]
+    fn named_secrets_need_a_real_quoted_or_env_value() {
+        let jwt = concat!("JWT_SECRET=", "q8Zr2Lm9Vt4Xp7Wb1Nc6Yd3Ke5");
+        let found = scan_text(jwt);
+        assert!(
+            found.iter().any(|f| f.rule == "leaks.jwt-secret"),
+            "{found:?}"
+        );
+        assert!(!format!("{found:?}").contains("q8Zr2Lm9"));
+        let client = concat!(r#"{clientSecret: ""#, "Hn4Tq9Ws2Lx7Bv5Mz8Kc", r#""}"#);
+        assert!(scan_text(client)
+            .iter()
+            .any(|f| f.rule == "leaks.client-secret"));
+        let smtp = concat!("SMTP_PASSWORD=", "Pr0d-M4il!2026");
+        assert!(scan_text(smtp)
+            .iter()
+            .any(|f| f.rule == "leaks.smtp-password"));
+        // Referência a variável, placeholder, valor curto e nome dentro de outro: nada.
+        for text in [
+            "clientSecret: config.clientSecret",
+            "JWT_SECRET=changeme-in-production",
+            "JWT_SECRET=${JWT_SECRET}",
+            "SMTP_PASSWORD=abc",
+            "client_secret_hint: \"use o painel do provedor\"",
+            "jwt_secret: \"aaaaaaaaaaaaaaaaaaaa\"",
+        ] {
+            assert!(
+                !scan_text(text)
+                    .iter()
+                    .any(|f| f.rule.starts_with("leaks.client")
+                        || f.rule.starts_with("leaks.jwt")
+                        || f.rule.starts_with("leaks.smtp")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn public_keys_are_listed_separately_and_masked() {
+        let google = concat!("AIza", "SyA9xQ2vL8mR4cT6zN1pS5uW3kExZ12abcd");
+        let stripe = concat!("pk_live_", "51H8aB2cD3eF4gH5iJ6kL7mN8");
+        let found = public_keys(&format!("a='{google}'; b='{stripe}'"), false);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(!format!("{found:?}").contains("SyA9xQ2v"));
+        // Com contexto Firebase, a chave do Google é configuração esperada.
+        assert!(public_keys(google, true).is_empty());
+        // Nunca viram segredo privado.
+        assert!(scan_text(&format!("{google} {stripe}")).is_empty());
+    }
 }
 
 #[cfg(test)]

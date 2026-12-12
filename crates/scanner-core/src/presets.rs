@@ -82,6 +82,8 @@ pub fn build_scan_config(options: ScanOptions<'_>, authorized: bool) -> ScanConf
         discovery: preset.discovery,
         active_checks: options.mode == ScanMode::Deep && options.active_checks,
         external_hosts: vec![],
+        allow_osv: false,
+        authorization: None,
     }
 }
 

@@ -34,16 +34,127 @@ pub struct ScanConfig {
     /// Só leitura, e só se o host também aparecer no próprio site. Ver `policy::external_kind`.
     #[serde(default)]
     pub external_hosts: Vec<String>,
+    /// Consulta a base pública OSV (api.osv.dev) com nome e versão das bibliotecas
+    /// identificadas. Só nome e versão saem da máquina: nunca a URL do site nem código.
+    #[serde(default)]
+    pub allow_osv: bool,
+    /// Como e quando a autorização foi declarada, para constar no relatório.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<Authorization>,
+}
+
+/// Declaração de autorização feita por quem rodou a auditoria. O Qypher não verifica
+/// propriedade do domínio: registra a declaração e o escopo a que ela se refere.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Authorization {
+    /// Data e hora (UTC, RFC 3339) da declaração.
+    pub declared_at: String,
+    /// `flag` (--authorized) ou `prompt` (confirmação no terminal).
+    pub method: String,
+    /// Origem e prefixo autorizados.
+    pub scope: String,
+    /// Back-ends externos incluídos na autorização.
+    #[serde(default)]
+    pub external_hosts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     Unrated,
+    /// Reservada para achados confirmados com impacto direto e amplo (ex.: SQL injection
+    /// confirmada por comportamento consistente). Nunca atribuída por heurística isolada.
+    Critical,
     High,
     Medium,
     Low,
     Info,
+}
+
+/// Grau de certeza de um achado.
+///
+/// - `Confirmed`: verificado por um teste dedicado (ex.: o arquivo exposto foi lido e o
+///   conteúdo bate com o formato esperado; comportamento repetido de forma consistente).
+/// - `Firm`: observado diretamente na resposta (ex.: cabeçalho ausente).
+/// - `Tentative`: indício por heurística; precisa de verificação manual.
+///
+/// Aceita os nomes antigos dos relatórios já salvos (`observed`, `heuristic`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    Confirmed,
+    #[default]
+    #[serde(alias = "observed")]
+    Firm,
+    #[serde(alias = "heuristic", alias = "pattern")]
+    Tentative,
+}
+
+impl Confidence {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Confidence::Confirmed => "confirmado",
+            Confidence::Firm => "observado",
+            Confidence::Tentative => "suspeita",
+        }
+    }
+}
+
+/// Situação de triagem de um achado. Novo achado começa `Open`; o dono marca
+/// `Confirmed` ou `FalsePositive`; a comparação marca `Fixed` quando some com cobertura.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingStatus {
+    #[default]
+    Open,
+    Confirmed,
+    FalsePositive,
+    Fixed,
+}
+
+impl FindingStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            FindingStatus::Open => "aberto",
+            FindingStatus::Confirmed => "confirmado",
+            FindingStatus::FalsePositive => "falso positivo",
+            FindingStatus::Fixed => "corrigido",
+        }
+    }
+
+    /// Achados descartados ou corrigidos não contam no índice de risco.
+    pub fn counts(&self) -> bool {
+        matches!(self, FindingStatus::Open | FindingStatus::Confirmed)
+    }
+}
+
+/// Pontuação CVSS v3.1 (base). Só presente quando o vetor tem justificativa explícita.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Cvss {
+    pub vector: String,
+    pub score: f32,
+    pub justification: String,
+}
+
+impl Cvss {
+    /// Calcula a nota a partir do vetor. `None` se o vetor for inválido.
+    pub fn new(vector: &str, justification: &str) -> Option<Self> {
+        Some(Self {
+            score: crate::cvss::base_score(vector)?,
+            vector: vector.into(),
+            justification: justification.into(),
+        })
+    }
+}
+
+fn finding_id(detector: &str, location: &str, parameter: Option<&str>) -> String {
+    let key = match parameter {
+        Some(p) => format!("{detector}|{location}|{p}"),
+        None => format!("{detector}|{location}"),
+    };
+    format!("{:x}", Sha256::digest(key))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,7 +166,7 @@ pub struct Finding {
     pub title: String,
     pub category: String,
     pub severity: Severity,
-    pub confidence: String,
+    pub confidence: Confidence,
     pub classification: String,
     pub location: String,
     pub evidence: String,
@@ -78,6 +189,17 @@ pub struct Finding {
     /// Redigido na exportação quando a redação está ligada.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<String>,
+    /// Parâmetro envolvido (ex.: `id` em `?id=`). Faz parte da identidade do achado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter: Option<String>,
+    /// CVSS v3.1 base, só quando o vetor é justificável para o detector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cvss: Option<Cvss>,
+    /// Explicação técnica do risco, em linguagem direta.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub explanation: String,
+    #[serde(default)]
+    pub status: FindingStatus,
 }
 
 impl Finding {
@@ -120,13 +242,13 @@ impl Finding {
         Self {
             cwe: taxonomy.map(|t| t.cwe.to_string()).unwrap_or_default(),
             owasp: taxonomy.map(|t| t.owasp.to_string()).unwrap_or_default(),
-            id: format!("{:x}", Sha256::digest(format!("{}|{}", id, location))),
+            id: finding_id(id, location, None),
             detector_id: id.into(),
             detector_version: "1.0.0".into(),
             title: title.into(),
-            category: "HTTP / TLS".into(),
+            category: crate::taxonomy::category(id).into(),
             severity,
-            confidence: "observed".into(),
+            confidence: Confidence::Firm,
             classification: "configuration".into(),
             location: location.into(),
             evidence: evidence.into(),
@@ -136,7 +258,19 @@ impl Finding {
             description: format!("{title}. A interpretação depende do contexto e da cobertura da verificação."),
             verification: "Aplique a recomendação em um ambiente de teste e repita a mesma verificação, no mesmo escopo. Confira a evidência e a cobertura; ausência de achados isoladamente não comprova correção.".into(),
             sample: None,
+            parameter: None,
+            cvss: crate::taxonomy::cvss(id),
+            explanation: crate::taxonomy::explanation(id).into(),
+            status: FindingStatus::Open,
         }
+    }
+
+    /// Associa o achado a um parâmetro. A identidade passa a incluir o parâmetro, para
+    /// dois parâmetros vulneráveis na mesma URL não virarem um achado só.
+    pub fn with_parameter(mut self, parameter: &str) -> Self {
+        self.id = finding_id(&self.detector_id, &self.location, Some(parameter));
+        self.parameter = Some(parameter.into());
+        self
     }
 
     /// Anexa uma prévia MASCARADA do conteúdo exposto. O valor inteiro nunca é guardado.
@@ -365,6 +499,80 @@ pub enum CheckStatus {
     Finding,
     NotRun,
     Error,
+}
+
+#[cfg(test)]
+mod finding_tests {
+    use super::*;
+
+    fn sample() -> Finding {
+        Finding::at(
+            "headers.csp",
+            "https://example.com/",
+            "t",
+            Severity::Low,
+            "e",
+            "i",
+            "r",
+            "ref",
+        )
+    }
+
+    #[test]
+    fn identity_without_parameter_matches_older_reports() {
+        // Relatórios salvos antes do campo `parameter` usavam sha256(detector|location).
+        let expected = format!("{:x}", Sha256::digest("headers.csp|https://example.com/"));
+        assert_eq!(sample().id, expected);
+    }
+
+    #[test]
+    fn parameter_is_part_of_the_identity() {
+        let a = sample().with_parameter("id");
+        let b = sample().with_parameter("q");
+        assert_ne!(a.id, b.id);
+        assert_ne!(a.id, sample().id);
+        assert_eq!(a.parameter.as_deref(), Some("id"));
+    }
+
+    #[test]
+    fn older_confidence_names_still_load() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        for (old, new) in [
+            ("observed", Confidence::Firm),
+            ("heuristic", Confidence::Tentative),
+            ("confirmed", Confidence::Confirmed),
+        ] {
+            value["confidence"] = serde_json::json!(old);
+            let f: Finding = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(f.confidence, new);
+        }
+        // Campos novos ausentes num relatório antigo ganham o padrão.
+        let obj = value.as_object_mut().unwrap();
+        for key in ["status", "parameter", "cvss", "explanation"] {
+            obj.remove(key);
+        }
+        let f: Finding = serde_json::from_value(value).unwrap();
+        assert_eq!(f.status, FindingStatus::Open);
+        assert!(f.parameter.is_none() && f.cvss.is_none());
+    }
+
+    #[test]
+    fn classification_is_centralized() {
+        let f = sample();
+        assert_eq!(f.category, "Cabeçalhos");
+        assert!(!f.explanation.is_empty());
+        let env = Finding::at(
+            "exposure.env",
+            "https://e.com/.env",
+            "t",
+            Severity::High,
+            "e",
+            "i",
+            "r",
+            "ref",
+        );
+        assert_eq!(env.cvss.as_ref().map(|c| c.score), Some(7.5));
+    }
 }
 
 #[cfg(test)]
@@ -639,6 +847,101 @@ pub struct Scan {
     /// Redirecionamento que não foi seguido. A análise conclui com o que já foi observado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_redirect: Option<BlockedRedirect>,
+    /// Páginas, formulários e parâmetros descobertos pelo rastreamento (varredura profunda).
+    #[serde(default, skip_serializing_if = "Inventory::is_empty")]
+    pub inventory: Inventory,
+    /// Ritmo das requisições (pausa pedida por 429). Só existe durante a execução.
+    #[serde(skip)]
+    pub pacing: Pacing,
+}
+
+/// Controle de ritmo compartilhado por todas as fases que enviam requisições.
+#[derive(Clone, Debug, Default)]
+pub struct Pacing {
+    /// Nenhuma requisição nova antes deste instante.
+    pub not_before: Option<std::time::Instant>,
+    /// O alvo já respondeu 429 nesta execução.
+    pub throttled: bool,
+}
+
+/// Inventário do que o rastreamento encontrou. Só nomes e caminhos: nunca valores de campos.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Inventory {
+    /// Páginas HTML visitadas (sem query).
+    #[serde(default)]
+    pub pages: Vec<String>,
+    /// Endpoints distintos (método + caminho), de links, formulários e da página inicial.
+    #[serde(default)]
+    pub endpoints: Vec<Endpoint>,
+    #[serde(default)]
+    pub forms: Vec<FormInfo>,
+    #[serde(default)]
+    pub parameters: Vec<Parameter>,
+    /// Tecnologias identificadas (framework, CMS, bibliotecas), com versão quando exata.
+    #[serde(default)]
+    pub technologies: Vec<Technology>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Technology {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Onde foi visto: `cabeçalho`, `HTML`, `bundle` ou `cookie`.
+    pub source: String,
+    /// Pacote npm correspondente, para a consulta ao OSV.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+}
+
+impl Inventory {
+    pub fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+            && self.endpoints.is_empty()
+            && self.forms.is_empty()
+            && self.parameters.is_empty()
+            && self.technologies.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub struct Endpoint {
+    pub method: String,
+    /// URL sem query nem fragmento.
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FormInfo {
+    /// Página onde o formulário aparece.
+    pub page: String,
+    pub method: String,
+    /// Destino do envio, sem query.
+    pub action: String,
+    /// Nomes dos campos (sem valores). Campos de senha e ocultos aparecem marcados.
+    pub fields: Vec<String>,
+    /// Tem campo de senha.
+    #[serde(default)]
+    pub password: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub struct Parameter {
+    pub name: String,
+    pub method: String,
+    /// Endpoint (sem query) que recebe o parâmetro.
+    pub endpoint: String,
+    /// `query` ou `form`.
+    pub source: String,
+    /// Valor de exemplo visto no link, para a requisição de referência. Fica só na memória
+    /// (nunca vai para relatório) e é vazio quando o nome sugere token ou segredo.
+    #[serde(skip)]
+    pub sample: String,
 }
 
 /// Por que um redirecionamento não foi seguido.
@@ -688,7 +991,7 @@ impl Scan {
     }
     pub fn new(config: ScanConfig) -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             engine_version: crate::ENGINE_VERSION.into(),
             id: Uuid::new_v4().to_string(),
             config,
@@ -707,6 +1010,8 @@ impl Scan {
             error: None,
             risk: None,
             blocked_redirect: None,
+            inventory: Inventory::default(),
+            pacing: Pacing::default(),
         }
     }
 }

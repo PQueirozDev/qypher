@@ -82,11 +82,9 @@ fn finding(
     fix: &str,
     reference: &str,
 ) -> Finding {
-    let mut f = Finding::at(
+    Finding::at(
         id, location, title, severity, evidence, impact, fix, reference,
-    );
-    f.category = "E-mail do domínio".into();
-    f
+    )
 }
 
 /// Achados de SPF e DMARC a partir das respostas do DNS. `sends_mail`: o domínio tem MX.
@@ -402,12 +400,11 @@ pub async fn dangling_scripts(
             "Remova a tag <script> ou troque pela versão hospedada no seu site. Se o domínio era seu, registre-o de novo antes de qualquer outra coisa.",
             SCRIPT_REF,
         );
-        f.category = "Conteúdo da página".into();
         f.classification = "vulnerability".into();
         findings.push(f);
     }
     if !subdomain_missing.is_empty() {
-        let mut f = Finding::at(
+        let f = Finding::at(
             "page.dangling-script",
             &format!("{}#subdominio", page.as_str()),
             "Script de um endereço que não existe mais",
@@ -417,7 +414,6 @@ pub async fn dangling_scripts(
             "Remova a referência ou corrija o endereço. Se o nome tiver um CNAME para um serviço que você não usa mais, apague o registro.",
             SCRIPT_REF,
         );
-        f.category = "Conteúdo da página".into();
         findings.push(f);
     }
     scan.log(

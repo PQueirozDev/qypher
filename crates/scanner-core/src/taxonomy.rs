@@ -33,6 +33,9 @@ pub fn taxonomy(detector_id: &str) -> Option<Taxonomy> {
         "headers.internal-host" | "page.html-comment" => t("CWE-200", A05),
         "headers.debug-token" | "exposure.verbose-error" => t("CWE-209", A05),
         "active.graphql-introspection" => t("CWE-200", A05),
+        "api.openapi-no-auth" => t("CWE-306", A07),
+        "api.unauthenticated-endpoint" => t("CWE-306", A01),
+        "api.excessive-data" => t("CWE-213", A01),
         "backend.supabase-rls"
         | "backend.supabase-storage"
         | "backend.firebase-database"
@@ -56,7 +59,9 @@ pub fn taxonomy(detector_id: &str) -> Option<Taxonomy> {
         "active.open-redirect" => t("CWE-601", A01),
         "email.dmarc" | "email.spf" => t("CWE-290", A07),
         "page.outdated-library" | "headers.outdated-software" => t("CWE-1104", A06),
+        "tech.known-vulnerability" => t("CWE-1395", A06),
         "page.inline-secret" | "page.bundle-secret" => t("CWE-798", A07),
+        "page.public-key" => t("CWE-284", A05),
         "page.csrf-token" => t("CWE-352", A01),
         "page.private-ip" => t("CWE-497", A05),
         "active.http-methods" | "active.trace" => t("CWE-749", A05),
@@ -103,6 +108,90 @@ pub fn taxonomy(detector_id: &str) -> Option<Taxonomy> {
     }
 }
 
+/// Categoria do achado, usada para agrupar no relatório e no terminal.
+pub fn category(detector_id: &str) -> &'static str {
+    let id = detector_id;
+    match id {
+        "page.inline-secret"
+        | "page.bundle-secret"
+        | "exposure.source-map-secret"
+        | "page.public-key" => "Segredos",
+        "transport.https" | "page.password-over-http" | "page.mixed-content" => "Transporte",
+        "page.outdated-library"
+        | "headers.outdated-software"
+        | "headers.disclosure"
+        | "headers.version"
+        | "page.generator" => "Tecnologia",
+        "active.open-redirect" => "Redirecionamento",
+        "active.graphql-introspection"
+        | "exposure.swagger"
+        | "exposure.openapi"
+        | "exposure.api-docs-v2"
+        | "exposure.api-docs-v3"
+        | "exposure.swagger-ui" => "API",
+        _ if id.starts_with("injection.") => "Injeção",
+        _ if id.starts_with("xss.") => "XSS",
+        _ if id.starts_with("api.") => "API",
+        _ if id.starts_with("tech.") => "Tecnologia",
+        _ if id.starts_with("cors.") || id.starts_with("active.cors") => "CORS",
+        _ if id.starts_with("cookies.") => "Cookies",
+        _ if id.starts_with("tls.") => "TLS",
+        _ if id.starts_with("headers.") => "Cabeçalhos",
+        _ if id.starts_with("email.") => "E-mail",
+        _ if id.starts_with("backend.") => "Back-end",
+        _ if id.starts_with("exposure.") || id.starts_with("disclosure.") => "Exposição",
+        _ if id.starts_with("page.") => "Página",
+        _ => "Configuração",
+    }
+}
+
+/// CVSS v3.1 base, só para detectores em que o vetor se justifica pelo próprio achado.
+/// Os demais ficam sem nota: depende do contexto, e inventar uma nota engana a triagem.
+pub fn cvss(detector_id: &str) -> Option<crate::Cvss> {
+    const READ_ANONYMOUS: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N";
+    let id = detector_id;
+    let justification = if id.starts_with("exposure.git") || id == "exposure.svn" {
+        "O repositório é lido pela rede, sem autenticação nem interação; expõe código e histórico (confidencialidade alta) sem alterar dados."
+    } else if id == "exposure.env"
+        || id.starts_with("exposure.env-")
+        || id.starts_with("exposure.backup")
+        || id.ends_with("-sql")
+        || matches!(
+            id,
+            "exposure.wp-config-backup"
+                | "exposure.terraform-state"
+                | "exposure.gcp-service-account"
+                | "exposure.kubeconfig"
+        )
+    {
+        "O arquivo é lido pela rede, sem autenticação nem interação; esse tipo de arquivo guarda credenciais ou dados (confidencialidade alta) e a leitura não altera nada."
+    } else {
+        return None;
+    };
+    crate::Cvss::new(READ_ANONYMOUS, justification)
+}
+
+/// Explicação técnica curta do risco, por família de detector.
+pub fn explanation(detector_id: &str) -> &'static str {
+    match category(detector_id) {
+        "Segredos" => "Credenciais publicadas em arquivos que o navegador baixa podem ser copiadas por qualquer visitante e usadas fora do site, com os privilégios da conta dona da chave.",
+        "Transporte" => "Sem HTTPS, quem está na mesma rede (Wi-Fi público, provedor) pode ler e alterar o que trafega, inclusive senhas e cookies de sessão.",
+        "Tecnologia" => "Nomes e versões de software expostos ajudam a escolher ataques prontos; versões antigas podem ter falhas públicas já exploradas.",
+        "Redirecionamento" => "Um redirecionamento aberto usa o domínio confiável do site para levar a vítima a uma página falsa, o que facilita phishing.",
+        "API" => "Documentação ou introspecção pública entrega o mapa completo da API, o que acelera a busca por endpoints sem proteção.",
+        "Injeção" => "Entrada do usuário que chega ao banco sem parametrização pode mudar a consulta e expor ou alterar dados.",
+        "XSS" => "Entrada refletida sem codificação pode virar código no navegador da vítima, com acesso à sessão e às ações dela no site.",
+        "CORS" => "Uma política CORS permissiva deixa outros sites lerem respostas da API com a sessão do visitante.",
+        "Cookies" => "Cookies sem os atributos certos podem vazar em HTTP, ser lidos por scripts ou enviados em requisições de outros sites.",
+        "TLS" => "Configuração TLS fraca ou certificado inválido abre espaço para interceptação ou para o navegador bloquear o site.",
+        "Cabeçalhos" => "Os cabeçalhos de segurança dizem ao navegador como se defender de XSS, clickjacking e vazamento de dados; sem eles a proteção fica só no código.",
+        "E-mail" => "Sem SPF e DMARC corretos, outras pessoas conseguem enviar e-mails que parecem vir do seu domínio.",
+        "Back-end" => "Regras de acesso fracas no back-end deixam qualquer pessoa ler ou gravar dados direto na API, sem passar pelo site.",
+        "Exposição" => "Arquivos internos acessíveis pela web costumam conter código, configuração ou credenciais que não deveriam ser públicos.",
+        _ => "",
+    }
+}
+
 /// Endereço da definição da CWE (`CWE-79` → página no MITRE).
 pub fn cwe_url(cwe: &str) -> String {
     format!(
@@ -114,6 +203,7 @@ pub fn cwe_url(cwe: &str) -> String {
 impl Severity {
     pub fn label(&self) -> &'static str {
         match self {
+            Severity::Critical => "Crítica",
             Severity::High => "Alta",
             Severity::Medium => "Média",
             Severity::Low => "Baixa",
@@ -184,6 +274,13 @@ mod tests {
         assert_eq!(taxonomy("exposure.git-config").unwrap().cwe, "CWE-527");
         assert_eq!(taxonomy("exposure.database-sql").unwrap().cwe, "CWE-530");
         assert_eq!(taxonomy("disclosure.security-txt"), None);
+        assert_eq!(category("page.bundle-secret"), "Segredos");
+        assert_eq!(category("headers.csp"), "Cabeçalhos");
+        assert_eq!(category("exposure.env"), "Exposição");
+        assert_eq!(cvss("exposure.git-config").unwrap().score, 7.5);
+        assert_eq!(cvss("exposure.env").unwrap().score, 7.5);
+        assert!(cvss("headers.csp").is_none());
+        assert!(cvss("page.bundle-secret").is_none());
         assert_eq!(
             cwe_url("CWE-79"),
             "https://cwe.mitre.org/data/definitions/79.html"

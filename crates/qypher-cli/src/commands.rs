@@ -90,7 +90,8 @@ pub fn view(args: ViewArgs) -> Result<i32, String> {
     for path in [&args.html, &args.pdf, &args.sarif].into_iter().flatten() {
         crate::ensure_absent(path)?;
     }
-    let (project, scan, redacted) = load_report(&args.path)?;
+    let (project, mut scan, redacted) = load_report(&args.path)?;
+    crate::triage::apply(&mut scan);
     let report = scanner_report::build(&project, &scan, redacted);
     let mut reports = vec![];
     if let Some(path) = &args.html {
@@ -641,3 +642,28 @@ pub fn doctor() -> Result<i32, String> {
 }
 
 const RICH_SAMPLE: [&str; 4] = ["◆", "✔", "●", "→"];
+
+/// `qypher triagem`: lista as marcações ou marca um achado.
+pub fn triage(args: crate::args::TriageArgs) -> Result<i32, String> {
+    match (args.id, args.status) {
+        (Some(id), Some(status)) => {
+            let path = crate::triage::set(&id, status)?;
+            println!(
+                "Achado {} marcado como {}. Vale nas próximas auditorias e em `qypher view`.\n  {}",
+                id.to_ascii_lowercase(),
+                status.label(),
+                path.display()
+            );
+        }
+        _ => {
+            let map = crate::triage::load();
+            if map.is_empty() {
+                println!("Nenhum achado marcado. Use: qypher triagem <ID> confirmado|falso-positivo|corrigido|aberto");
+            }
+            for (id, status) in map {
+                println!("{id}  {}", status.label());
+            }
+        }
+    }
+    Ok(0)
+}

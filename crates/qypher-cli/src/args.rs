@@ -31,6 +31,9 @@ Opções de `scan`:
                                  Padrão: rápida (só a página e os cabeçalhos, 5 requisições).
   --active, --ativo              Testes ativos não destrutivos (CORS, métodos, TRACE, TLS,
                                  introspecção GraphQL). Só valem com --deep.
+  --allow-osv, --permitir-osv    Consulta a base pública OSV (api.osv.dev) com nome e versão
+                                 das bibliotecas JS identificadas, para achar falhas
+                                 conhecidas. Só nome e versão saem; exige --deep.
   --allow-host, --permitir-host <HOST>
                                  Autoriza testar, só com leitura, um back-end do próprio site:
                                  projeto Supabase (xxx.supabase.co), Realtime Database
@@ -91,6 +94,7 @@ pub struct ScanArgs {
     pub authorized: bool,
     pub deep: bool,
     pub active: bool,
+    pub allow_osv: bool,
     pub private: bool,
     pub path: Option<String>,
     pub allow_hosts: Vec<String>,
@@ -157,6 +161,8 @@ pub enum Command {
     Diff(DiffArgs),
     History(HistoryArgs),
     Prompt(PromptArgs),
+    /// Marca achados como confirmados, falsos positivos ou corrigidos.
+    Triage(TriageArgs),
     Doctor,
     /// Sem argumentos: menu num terminal, ajuda fora dele.
     Menu,
@@ -204,6 +210,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         "diff" | "comparar" => parse_diff(args).map(Command::Diff),
         "history" | "historico" | "histórico" => parse_history(args).map(Command::History),
         "prompt" => parse_prompt(args).map(Command::Prompt),
+        "triagem" | "triage" => parse_triage(args).map(Command::Triage),
         "doctor" | "diagnostico" | "diagnóstico" => match args.next() {
             Some(extra) => Err(format!("Argumento a mais: {extra}.")),
             None => Ok(Command::Doctor),
@@ -234,6 +241,7 @@ fn parse_scan(mut args: impl Iterator<Item = String>) -> Result<ScanArgs, String
             "--authorized" | "--autorizado" => parsed.authorized = true,
             "--deep" | "--profundo" => parsed.deep = true,
             "--active" | "--ativo" => parsed.active = true,
+            "--allow-osv" | "--permitir-osv" => parsed.allow_osv = true,
             "--private" | "--local" => parsed.private = true,
             "--no-redact" | "--sem-ocultar" => parsed.no_redact = true,
             "--no-history" | "--sem-historico" => parsed.no_history = true,
@@ -289,6 +297,9 @@ fn parse_scan(mut args: impl Iterator<Item = String>) -> Result<ScanArgs, String
     if parsed.allow_hosts.len() > scanner_core::policy::MAX_EXTERNAL_HOSTS {
         return Err("No máximo 4 --allow-host por auditoria.".into());
     }
+    if parsed.allow_osv && !parsed.deep {
+        return Err("--allow-osv só vale com --deep (as bibliotecas vêm dos bundles).".into());
+    }
     if parsed.active && !parsed.deep {
         return Err(
             "--active só vale com --deep (testes ativos fazem parte da varredura profunda).".into(),
@@ -332,6 +343,40 @@ fn parse_view(mut args: impl Iterator<Item = String>) -> Result<ViewArgs, String
     }
     parsed.path = path.ok_or("Informe o relatório: qypher view relatorio.json")?;
     Ok(parsed)
+}
+
+/// `qypher triagem` lista; `qypher triagem <ID> <situação>` marca.
+#[derive(Debug, Default, PartialEq)]
+pub struct TriageArgs {
+    pub id: Option<String>,
+    pub status: Option<scanner_core::FindingStatus>,
+}
+
+fn parse_triage(mut args: impl Iterator<Item = String>) -> Result<TriageArgs, String> {
+    let Some(id) = args.next() else {
+        return Ok(TriageArgs::default());
+    };
+    let word = args
+        .next()
+        .ok_or("Falta a situação: confirmado, falso-positivo, corrigido ou aberto.")?;
+    let status = crate::triage::parse_status(&word).ok_or_else(|| {
+        format!(
+            "Situação desconhecida: {word}. Use confirmado, falso-positivo, corrigido ou aberto."
+        )
+    })?;
+    if let Some(extra) = args.next() {
+        return Err(format!("Argumento a mais: {extra}."));
+    }
+    if !crate::triage::valid_id(&id) {
+        return Err(format!(
+            "ID inválido: use pelo menos {} caracteres do ID mostrado em /detalhe.",
+            crate::triage::MIN_PREFIX
+        ));
+    }
+    Ok(TriageArgs {
+        id: Some(id),
+        status: Some(status),
+    })
 }
 
 fn parse_history(args: impl Iterator<Item = String>) -> Result<HistoryArgs, String> {

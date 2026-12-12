@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 fn level(severity: &Severity) -> &'static str {
     match severity {
-        Severity::High => "error",
+        Severity::Critical | Severity::High => "error",
         Severity::Medium | Severity::Low => "warning",
         Severity::Info | Severity::Unrated => "note",
     }
@@ -16,6 +16,7 @@ fn level(severity: &Severity) -> &'static str {
 /// Pontuação usada pelo GitHub para ordenar alertas (0–10).
 fn security_severity(severity: &Severity) -> &'static str {
     match severity {
+        Severity::Critical => "9.5",
         Severity::High => "8.0",
         Severity::Medium => "5.0",
         Severity::Low => "3.0",
@@ -50,7 +51,7 @@ pub fn render(report: &Report) -> Result<Vec<u8>, String> {
                 "defaultConfiguration": { "level": level(&f.severity) },
                 "properties": {
                     "tags": tags,
-                    "security-severity": security_severity(&f.severity),
+                    "security-severity": f.cvss.as_ref().map(|c| format!("{:.1}", c.score)).unwrap_or_else(|| security_severity(&f.severity).into()),
                 },
             });
             if let Some(uri) = f.references.iter().find(|r| r.starts_with("https://")) {
@@ -67,6 +68,9 @@ pub fn render(report: &Report) -> Result<Vec<u8>, String> {
             "properties": {
                 "severity": f.severity.label(),
                 "confidence": f.confidence,
+                "status": f.status,
+                "parameter": f.parameter,
+                "cvss": f.cvss,
                 "classification": f.classification,
                 "impact": f.impact,
                 "recommendation": f.recommendation,

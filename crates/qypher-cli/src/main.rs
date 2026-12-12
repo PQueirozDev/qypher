@@ -9,6 +9,7 @@ mod history;
 mod prompt;
 mod repl;
 mod term;
+mod triage;
 mod ui;
 
 use args::{Command, FailOn, ScanArgs, SourceArgs};
@@ -89,9 +90,12 @@ fn ensure_absent(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn authorize(flag: bool, scope: &str) -> Result<(), String> {
-    if flag || ui::confirm(&format!("Você tem autorização para auditar {scope}?")) {
-        Ok(())
+/// Pede (ou aceita pela opção) a declaração de autorização e devolve como foi dada.
+fn authorize(flag: bool, scope: &str) -> Result<&'static str, String> {
+    if flag {
+        Ok("flag")
+    } else if ui::confirm(&format!("Você tem autorização para auditar {scope}?")) {
+        Ok("prompt")
     } else {
         Err(format!(
             "Auditoria não autorizada. Rode de novo com --authorized se você pode auditar {scope}."
@@ -141,6 +145,7 @@ async fn scan(args: ScanArgs) -> Result<i32, String> {
         false,
     );
     config.external_hosts = args.allow_hosts.clone();
+    config.allow_osv = args.allow_osv;
     if let Some(prefix) = &args.path {
         config.path_prefix = prefix.clone();
     }
@@ -152,8 +157,24 @@ async fn scan(args: ScanArgs) -> Result<i32, String> {
     }
     let origin = target.origin().ascii_serialization();
     let scope = commands::scope_label(&config);
-    authorize(args.authorized, &scope)?;
+    let method = authorize(args.authorized, &scope)?;
     config.authorized = true;
+    config.authorization = Some(scanner_core::Authorization {
+        declared_at: chrono::Utc::now().to_rfc3339(),
+        method: method.into(),
+        scope: scope.clone(),
+        external_hosts: config.external_hosts.clone(),
+    });
+    if !args.no_history
+        && !history::disabled_by_env()
+        && (INTERACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+            || term::Stream::Err.is_terminal())
+    {
+        if let Some(auth) = &config.authorization {
+            // Registro local; falhar aqui não impede a auditoria.
+            let _ = history::record_authorization(auth);
+        }
+    }
     // Falha cedo (limites, prefixo, URL fora do prefixo) antes de qualquer requisição.
     config.validate().map_err(|e| e.to_string())?;
     let project = Project {
@@ -207,11 +228,13 @@ async fn scan(args: ScanArgs) -> Result<i32, String> {
             }
         }
     }));
-    let result = worker.await.unwrap_or_else(|_| {
+    let mut result = worker.await.unwrap_or_else(|_| {
         let mut s = fallback;
         s.mark_crashed();
         s
     });
+    // Marcações de triagem do dono (falso positivo, confirmado, corrigido).
+    triage::apply(&mut result);
     drop(ticker);
     if let Ok(mut p) = progress.lock() {
         p.clear();
@@ -447,6 +470,7 @@ async fn run(command: Command) -> i32 {
         Command::History(a) => commands::history(a).unwrap_or_else(report_error),
         Command::Prompt(a) => commands::prompt(a).unwrap_or_else(report_error),
         Command::Doctor => commands::doctor().unwrap_or_else(report_error),
+        Command::Triage(a) => commands::triage(a).unwrap_or_else(report_error),
     }
 }
 

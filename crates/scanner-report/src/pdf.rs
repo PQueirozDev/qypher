@@ -3,6 +3,7 @@ use lopdf::{
     content::{Content, Operation},
     dictionary, Document, Object, Stream,
 };
+use scanner_core::Severity;
 
 // PDF base fonts with WinAnsi encoding avoid runtime fonts/network resources.
 // WinAnsi (CP1252) tem reticências, aspas curvas, travessões e marcadores em 0x80–0x9F;
@@ -62,47 +63,137 @@ pub fn render(r: &Report) -> Result<Vec<u8>, String> {
         }
         lines.push((String::new(), false));
     };
+    let s = &r.scan;
     add("RELATÓRIO DE AUDITORIA DE SEGURANÇA".into(), true);
     add(r.project.name.clone(), true);
+    add("1. Resumo executivo".into(), true);
+    let count = |sev: Severity| {
+        s.findings
+            .iter()
+            .filter(|f| f.severity == sev && f.status.counts())
+            .count()
+    };
     add(
         format!(
-            "Alvo: {} | Escopo: {}",
-            r.scan.config.url, r.scan.config.path_prefix
+            "{} achado(s); {} requisição(ões); estado: {}. Crítica {} | Alta {} | Média {} | Baixa {} | Informativa {}. {}Ausência de achados não comprova segurança.",
+            s.findings.len(),
+            s.request_count,
+            s.status.label(),
+            count(Severity::Critical),
+            count(Severity::High),
+            count(Severity::Medium),
+            count(Severity::Low),
+            count(Severity::Info),
+            s.risk
+                .as_ref()
+                .map(|r| format!("Índice de postura {} ({}/100; não é CVSS). ", r.grade, r.score))
+                .unwrap_or_default()
         ),
         false,
     );
-    add(
-        format!(
-            "Início UTC: {} | Fim UTC: {}",
-            r.scan.started_at,
-            r.scan.finished_at.as_deref().unwrap_or("em andamento")
-        ),
-        false,
-    );
-    add("Resumo executivo".into(), true);
-    add(format!("{} achados; {} requisições; estado: {}. Ausência de achados não comprova segurança. Motor Qypher {}. Dados ocultados: {}.",r.scan.findings.len(),r.scan.request_count,r.scan.status.label(),r.scan.engine_version,r.redacted),false);
-    if let Some(e) = &r.scan.error {
+    if let Some(e) = &s.error {
         add(format!("Limite da execução: {e}"), false);
     }
-    for (i, f) in r.scan.findings.iter().enumerate() {
+    add("2. Ativo analisado".into(), true);
+    add(
+        format!(
+            "Alvo: {} | Prefixo: {} | Início UTC: {} | Fim UTC: {} | Motor Qypher {} | Dados ocultados: {}",
+            s.config.url,
+            s.config.path_prefix,
+            s.started_at,
+            s.finished_at.as_deref().unwrap_or("em andamento"),
+            s.engine_version,
+            if r.redacted { "sim" } else { "não" }
+        ),
+        false,
+    );
+    let inv = &s.inventory;
+    if !inv.is_empty() {
+        add(
+            format!(
+                "Inventário: {} página(s), {} endpoint(s), {} formulário(s), {} parâmetro(s). Tecnologias: {}.",
+                inv.pages.len(),
+                inv.endpoints.len(),
+                inv.forms.len(),
+                inv.parameters.len(),
+                if inv.technologies.is_empty() {
+                    "nenhuma identificada".to_string()
+                } else {
+                    inv.technologies
+                        .iter()
+                        .map(|t| match &t.version {
+                            Some(v) => format!("{} {v}", t.name),
+                            None => t.name.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ),
+            false,
+        );
+    }
+    add("3. Escopo e autorização".into(), true);
+    add(crate::authorization_text(s), false);
+    add("4. Metodologia".into(), true);
+    for m in crate::methodology(s) {
+        add(format!("- {m}"), false);
+    }
+    add("5. Achados".into(), true);
+    if s.findings.is_empty() {
+        add("Nenhum achado observado nesta cobertura.".into(), false);
+    }
+    for (i, f) in s.findings.iter().enumerate() {
         add(
             format!("{:02}. {} [{}]", i + 1, f.title, f.severity.label()),
             true,
         );
         add(
             format!(
-                "{} | {} | confiança {} | {} v{}",
-                f.location, f.classification, f.confidence, f.detector_id, f.detector_version
+                "ID {} | {} | {} {} | confiança {} | situação {} | {} v{}",
+                f.id.chars().take(12).collect::<String>(),
+                f.category,
+                f.cwe,
+                f.owasp,
+                f.confidence.label(),
+                f.status.label(),
+                f.detector_id,
+                f.detector_version
             ),
             false,
         );
+        add(format!("URL: {}", f.location), false);
+        if let Some(p) = &f.parameter {
+            add(format!("Parâmetro: {p}"), false);
+        }
+        if let Some(c) = &f.cvss {
+            add(
+                format!(
+                    "CVSS 3.1: {:.1} ({}) — {}",
+                    c.score, c.vector, c.justification
+                ),
+                false,
+            );
+        }
         add(format!("Evidência: {}", f.evidence), false);
         add(format!("Impacto: {}", f.impact), false);
+        if !f.explanation.is_empty() {
+            add(format!("Explicação: {}", f.explanation), false);
+        }
         add(format!("Recomendação: {}", f.recommendation), false);
         add(format!("Referências: {}", f.references.join("; ")), false);
     }
-    add("Cobertura de verificações".into(), true);
-    for c in &r.scan.checks {
+    add("6. Classificação de riscos".into(), true);
+    for (cat, n) in crate::risk_table(s) {
+        add(
+            format!(
+                "{cat}: crítica {} | alta {} | média {} | baixa {} | info {}",
+                n[0], n[1], n[2], n[3], n[4]
+            ),
+            false,
+        );
+    }
+    add("7. Evidências de execução".into(), true);
+    for c in &s.checks {
         add(
             format!(
                 "{} v{} | {} | {} | {}",
@@ -115,12 +206,34 @@ pub fn render(r: &Report) -> Result<Vec<u8>, String> {
             false,
         );
     }
-    add("Verificações não realizadas e limites".into(), true);
+    let plan = crate::remediation_plan(s);
+    add("8. Recomendações".into(), true);
+    let mut seen = std::collections::BTreeSet::new();
+    for f in &plan {
+        if seen.insert(&f.recommendation) {
+            add(format!("- {}", f.recommendation), false);
+        }
+    }
+    add("9. Plano de remediação priorizado".into(), true);
+    for (i, f) in plan.iter().enumerate() {
+        add(
+            format!(
+                "{}. {} | {} | confiança {} | prazo: {}",
+                i + 1,
+                f.title,
+                f.severity.label(),
+                f.confidence.label(),
+                crate::deadline(&f.severity)
+            ),
+            false,
+        );
+    }
+    add("10. Limitações da avaliação".into(), true);
     for l in &r.limitations {
         add(l.clone(), false);
     }
     add(
-        "Comparação histórica: consulte o aplicativo. Não incorporada a esta exportação.".into(),
+        "Para comparar com auditorias anteriores, use qypher diff no terminal.".into(),
         false,
     );
     let mut doc = Document::with_version("1.5");

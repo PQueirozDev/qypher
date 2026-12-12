@@ -306,6 +306,7 @@ impl External<'_> {
             ));
             return Ok(None);
         }
+        crate::throttle::wait_turn(scan, cancel).await?;
         scan.request_count += 1;
         let mut request = self.client.get(target.clone());
         for (name, value) in headers {
@@ -317,7 +318,10 @@ impl External<'_> {
             r = request.send() => r,
         };
         let response: Response = match result {
-            Ok(response) => response,
+            Ok(response) => {
+                crate::throttle::record(scan, response.status().as_u16(), response.headers());
+                response
+            }
             Err(_) => {
                 scan.checks.push(check(
                     id,
@@ -371,8 +375,7 @@ fn finding(
         recommendation,
         reference,
     );
-    f.category = "Back-end (Supabase/Firebase)".into();
-    f.confidence = "confirmed".into();
+    f.confidence = scanner_core::Confidence::Confirmed;
     f.classification = "exposure".into();
     f
 }
@@ -454,7 +457,7 @@ pub(crate) async fn check_all(
                     _ => FIREBASE_REF,
                 },
             );
-            f.confidence = "observed".into();
+            f.confidence = scanner_core::Confidence::Firm;
             f.classification = "informational".into();
             scan.findings.push(f);
             continue;
@@ -994,6 +997,8 @@ mod tests {
             discovery: true,
             active_checks: false,
             external_hosts: vec![],
+            allow_osv: false,
+            authorization: None,
         };
         assert_eq!(reserved_requests(&config), 0);
         config.external_hosts = vec![

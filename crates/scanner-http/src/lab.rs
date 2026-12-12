@@ -124,6 +124,8 @@ impl LabRequest {
             discovery: false,
             active_checks: false,
             external_hosts: vec![],
+            allow_osv: false,
+            authorization: None,
         }
     }
     pub fn validate(&self) -> Result<(), String> {

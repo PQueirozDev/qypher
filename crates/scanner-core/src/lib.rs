@@ -1,4 +1,5 @@
 pub mod compare;
+pub mod cvss;
 pub mod model;
 pub mod policy;
 pub mod presets;
@@ -9,7 +10,7 @@ pub use compare::*;
 pub use model::*;
 pub use policy::*;
 pub use risk::{risk, risk_for_scan, RiskSummary};
-pub use taxonomy::{cwe_url, taxonomy, Taxonomy};
+pub use taxonomy::{category, cwe_url, taxonomy, Taxonomy};
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 

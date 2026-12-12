@@ -201,6 +201,8 @@ mod tests {
             discovery: false,
             active_checks: false,
             external_hosts: vec![],
+            allow_osv: false,
+            authorization: None,
         }
     }
     #[test]

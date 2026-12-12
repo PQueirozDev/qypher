@@ -1,13 +1,13 @@
 //! Análise do HTML da página final, em memória. O corpo nunca é persistido:
 //! só achados com evidências resumidas (hosts, nomes de biblioteca, tipo de segredo).
 
-use scanner_core::{clean, Finding, Severity};
+use scanner_core::{clean, Confidence, Finding, Severity};
 use std::collections::BTreeSet;
 use url::Url;
 
 const SRI_REF: &str =
     "MDN Subresource Integrity — https://developer.mozilla.org/docs/Web/Security/Subresource_Integrity";
-const A06_REF: &str =
+pub(crate) const A06_REF: &str =
     "OWASP Top 10 A06 Componentes vulneráveis e desatualizados — https://owasp.org/Top10/A06_2021-Vulnerable_and_Outdated_Components/";
 const SECRETS_REF: &str =
     "OWASP Secrets Management Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html";
@@ -428,10 +428,20 @@ pub fn outdated_library(src: &str) -> Option<(&'static str, String, &'static str
 
 /// Tipos de segredo encontrados no corpo. Nunca retorna o valor; só o tipo e um prefixo curto.
 /// O catálogo é o mesmo da análise de código (`scanner_core::secrets`).
-pub fn secrets(body: &str) -> Vec<(&'static str, String, Severity)> {
-    let mut found: Vec<(&'static str, String, Severity)> = scanner_core::secrets::scan_text(body)
+/// Um segredo achado: tipo, prefixo mascarado, severidade e confiança da regra.
+pub type SecretHit = (&'static str, String, Severity, Confidence);
+
+pub fn secrets(body: &str) -> Vec<SecretHit> {
+    let mut found: Vec<SecretHit> = scanner_core::secrets::scan_text(body)
         .into_iter()
-        .map(|m| (m.label, m.masked, m.severity))
+        .map(|m| {
+            let confidence = if m.confidence == "pattern" {
+                Confidence::Firm
+            } else {
+                Confidence::Tentative
+            };
+            (m.label, m.masked, m.severity, confidence)
+        })
         .collect();
     // Exige material base64 depois do cabeçalho: bibliotecas de criptografia empacotadas
     // (jsencrypt, node-forge) trazem só o cabeçalho e geravam achado Alto falso.
@@ -440,6 +450,7 @@ pub fn secrets(body: &str) -> Vec<(&'static str, String, Severity)> {
             "chave privada PEM",
             "-----BEGIN … PRIVATE KEY-----".into(),
             Severity::High,
+            Confidence::Firm,
         ));
     }
     if let Some(scheme) = connection_credential(body) {
@@ -447,13 +458,51 @@ pub fn secrets(body: &str) -> Vec<(&'static str, String, Severity)> {
             "credencial em string de conexão",
             format!("{scheme}://…:•••••@… (senha embutida)"),
             Severity::High,
+            Confidence::Firm,
         ));
     }
     found
 }
 
 /// Maior severidade entre os segredos encontrados (Alta > Média > Baixa).
-pub fn worst(found: &[(&'static str, String, Severity)]) -> Severity {
+/// Confiança do conjunto: a mais fraca entre as regras que dispararam. Um formato de
+/// provedor reconhecido é "observado"; nome + entropia é "suspeita". A validade da chave
+/// nunca é testada, então nada aqui chega a "confirmado".
+pub fn confidence(found: &[SecretHit]) -> Confidence {
+    found
+        .iter()
+        .map(|(_, _, _, c)| *c)
+        .max()
+        .unwrap_or(Confidence::Tentative)
+}
+
+/// Chave pública (Google `AIza` fora do Firebase, Stripe `pk_live_`) achada num texto
+/// público: não é vazamento, mas precisa de restrição no provedor.
+pub fn public_key_finding(text: &str, location: &str) -> Option<Finding> {
+    let firebase = text.to_ascii_lowercase().contains("firebase");
+    let keys = scanner_core::secrets::public_keys(text, firebase);
+    if keys.is_empty() {
+        return None;
+    }
+    let mut f = Finding::at(
+        "page.public-key",
+        location,
+        "Chave pública de API no código do site",
+        Severity::Info,
+        &keys
+            .iter()
+            .map(|(label, hint)| format!("{label} [{hint}]"))
+            .collect::<Vec<_>>()
+            .join("; "),
+        "Essas chaves são feitas para ir ao navegador, mas sem restrição qualquer site pode usá-las e gastar a sua cota.",
+        "No console do provedor, restrinja a chave aos domínios do site e só às APIs que ele usa. Não é preciso trocar a chave.",
+        "Google Cloud — Restringir chaves de API — https://cloud.google.com/docs/authentication/api-keys#api_key_restrictions",
+    );
+    f.confidence = Confidence::Firm;
+    Some(f)
+}
+
+pub fn worst(found: &[SecretHit]) -> Severity {
     let rank = |s: &Severity| match s {
         Severity::High => 3,
         Severity::Medium => 2,
@@ -462,7 +511,7 @@ pub fn worst(found: &[(&'static str, String, Severity)]) -> Severity {
     };
     found
         .iter()
-        .map(|(_, _, s)| s)
+        .map(|(_, _, s, _)| s)
         .max_by_key(|s| rank(s))
         .cloned()
         .unwrap_or(Severity::Low)
@@ -470,7 +519,9 @@ pub fn worst(found: &[(&'static str, String, Severity)]) -> Severity {
 
 /// Esquemas de bancos/serviços cuja string de conexão com senha embutida é
 /// um vazamento de alto sinal (não inclui http/https para evitar exemplos de basic-auth).
-const DB_SCHEMES: [&str; 14] = [
+const DB_SCHEMES: [&str; 16] = [
+    "smtps",
+    "smtp",
     "postgresql",
     "postgres",
     "mysql",
@@ -792,7 +843,13 @@ pub fn private_addresses(body: &str) -> Vec<String> {
             .filter_map(|p| p.parse().ok())
             .collect();
         let after_ok = bytes.get(end).is_none_or(|b| !b.is_ascii_alphanumeric());
-        if candidate.split('.').count() == 4 && octets.len() == 4 && after_ok {
+        // Números de versão (`lib-10.1.2.3`, `@10.0.0.1`, `version 10.2.0.1`) não são endereços.
+        let before = &lower[i.saturating_sub(16)..i];
+        let version_like = i > 0 && matches!(bytes[i - 1], b'-' | b'@' | b'_')
+            || [&b"version"[..], b"ver=", b"build", b"release"]
+                .iter()
+                .any(|w| before.windows(w.len()).any(|x| x == *w));
+        if candidate.split('.').count() == 4 && octets.len() == 4 && after_ok && !version_like {
             let private = octets[0] == 10
                 || (octets[0] == 192 && octets[1] == 168)
                 || (octets[0] == 172 && (16..=31).contains(&octets[1]));
@@ -859,7 +916,7 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
                    impact: &str,
                    fix: &str,
                    reference: &str| {
-        let mut f = Finding::at(
+        Finding::at(
             id,
             location,
             title,
@@ -868,9 +925,7 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             impact,
             fix,
             reference,
-        );
-        f.category = "Conteúdo da página".into();
-        f
+        )
     };
 
     // (url, tem integrity, é script)
@@ -1024,9 +1079,8 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             "Carregue os rastreadores só depois do aceite (gerenciador de consentimento ou o Consent Mode do Google com padrão 'denied'). Se o seu banner é próprio e já faz isso por JavaScript, pode ignorar.",
             "ANPD — Guia orientativo sobre cookies — https://www.gov.br/anpd/pt-br/documentos-e-publicacoes/guia-orientativo-cookies-e-protecao-de-dados-pessoais.pdf",
         );
-        f.confidence = "heuristic".into();
+        f.confidence = scanner_core::Confidence::Tentative;
         f.classification = "potential".into();
-        f.category = "Privacidade do visitante".into();
         findings.push(f);
     }
 
@@ -1074,7 +1128,7 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             "Confirme que o destino é seu ou do seu provedor de autenticação. Se não reconhecer, trate como invasão: restaure o arquivo e troque as senhas de quem publica no site.",
             "OWASP Authentication Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html",
         );
-        f.confidence = "heuristic".into();
+        f.confidence = scanner_core::Confidence::Tentative;
         f.classification = "potential".into();
         findings.push(f);
     }
@@ -1151,15 +1205,19 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             "page.inline-secret",
             "Possível credencial exposta no código da página",
             severity,
-            &leaked.iter().map(|(label, hint, _)| format!("{label} [{hint}]")).collect::<Vec<_>>().join("; "),
+            &leaked.iter().map(|(label, hint, _, _)| format!("{label} [{hint}]")).collect::<Vec<_>>().join("; "),
             "O padrão pode corresponder a credencial privada acessível ao visitante. A validade não foi testada: exemplos, fixtures e credenciais já revogadas podem ser falsos positivos.",
             "Valide o tipo sem divulgar nem testar a credencial contra o provedor. Se for um segredo real, revogue/rotacione e mantenha-o apenas no servidor ou cofre de segredos.",
             SECRETS_REF,
         );
-        finding.confidence = "heuristic".into();
+        finding.confidence = confidence(&leaked);
         finding.classification = "potential".into();
         finding.detector_version = "1.0.1".into();
         findings.push(finding);
+    }
+
+    if let Some(f) = public_key_finding(body, page.as_str()) {
+        findings.push(f);
     }
 
     let (comments, kinds) = sensitive_comments(body);
@@ -1176,7 +1234,7 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             "Remova comentários de desenvolvimento do HTML publicado (a maioria dos bundlers e minificadores faz isso) e troque qualquer credencial que tenha aparecido neles.",
             "OWASP WSTG-INFO-05 Revisar o conteúdo da página — https://owasp.org/www-project-web-security-testing-guide/",
         );
-        f.confidence = "heuristic".into();
+        f.confidence = scanner_core::Confidence::Tentative;
         f.classification = "potential".into();
         findings.push(f);
     }
@@ -1192,7 +1250,7 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             "Use tokens anti-CSRF por sessão ou por pedido, cookies de sessão com SameSite=Lax ou Strict e validação do cabeçalho Origin nas rotas que alteram dados.",
             "OWASP CSRF Prevention Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html",
         );
-        f.confidence = "heuristic".into();
+        f.confidence = scanner_core::Confidence::Tentative;
         findings.push(f);
     }
 
@@ -1212,7 +1270,7 @@ pub fn analyze(body: &str, page: &Url) -> Vec<Finding> {
             "Remova endereços internos de páginas, comentários e mensagens de erro; use nomes públicos ou um proxy.",
             "OWASP WSTG-INFO-05 Vazamento de informação no conteúdo — https://owasp.org/www-project-web-security-testing-guide/",
         );
-        f.confidence = "heuristic".into();
+        f.confidence = scanner_core::Confidence::Tentative;
         findings.push(f);
     }
 
@@ -1308,7 +1366,7 @@ mod tests {
         let found = secrets(html);
         let hit = found
             .iter()
-            .find(|(label, _, _)| *label == "credencial em string de conexão")
+            .find(|(label, _, _, _)| *label == "credencial em string de conexão")
             .expect("deveria detectar a credencial");
         assert_eq!(hit.2, Severity::High);
         assert!(
@@ -1333,7 +1391,7 @@ mod tests {
             let found = secrets(&html);
             assert!(!found.is_empty(), "deveria detectar {raw}");
             assert!(
-                found.iter().all(|(_, hint, _)| !hint.contains(&raw)),
+                found.iter().all(|(_, hint, _, _)| !hint.contains(&raw)),
                 "o valor completo nunca pode aparecer"
             );
         }
@@ -1374,9 +1432,8 @@ mod tests {
         assert_eq!(forms_without_csrf(html, &lower), 1);
         assert_eq!(private_addresses(html), vec!["10.0.3.17", "192.168.1.20"]);
         let f = analyze(html, &page());
-        assert!(f
-            .iter()
-            .any(|f| f.detector_id == "page.csrf-token" && f.confidence == "heuristic"));
+        assert!(f.iter().any(|f| f.detector_id == "page.csrf-token"
+            && f.confidence == scanner_core::Confidence::Tentative));
         assert!(f.iter().any(|f| f.detector_id == "page.private-ip"));
         // Alvo em IP privado não é sinalizado por citar a própria rede.
         let private_target = Url::parse("http://192.168.1.20/").unwrap();
@@ -1490,7 +1547,7 @@ mod tests {
         );
         assert!(secrets(&leaked)
             .iter()
-            .any(|(kind, _, _)| *kind == "chave privada PEM"));
+            .any(|(kind, _, _, _)| *kind == "chave privada PEM"));
     }
 
     #[test]
@@ -1604,6 +1661,56 @@ mod tests {
         assert_eq!(
             external_script_hosts(html, &page()),
             vec!["cdn.terceiro.example".to_string()]
+        );
+    }
+
+    #[test]
+    fn public_keys_become_info_and_smtp_urls_are_credentials() {
+        let page = Url::parse("https://site.example/").unwrap();
+        let key = concat!("AIza", "SyA9xQ2vL8mR4cT6zN1pS5uW3kExZ12abcd");
+        let html = format!("<script>maps('{key}')</script>");
+        let f = analyze(&html, &page);
+        let public = f
+            .iter()
+            .find(|f| f.detector_id == "page.public-key")
+            .unwrap();
+        assert_eq!(public.severity, Severity::Info);
+        assert!(!public.evidence.contains("SyA9xQ2v"));
+        assert!(!f.iter().any(|f| f.detector_id == "page.inline-secret"));
+        let firebase = format!("<script>firebase.initializeApp({{apiKey:'{key}'}})</script>");
+        assert!(!analyze(&firebase, &page)
+            .iter()
+            .any(|f| f.detector_id == "page.public-key"));
+        let smtp = concat!(
+            "const mail='smtp://avisos:",
+            "Kx9mPq2Lw7Zt",
+            "@mail.site.example:587';"
+        );
+        let found = secrets(smtp);
+        assert!(found
+            .iter()
+            .any(|(l, h, _, c)| *l == "credencial em string de conexão"
+                && h.starts_with("smtp://")
+                && *c == Confidence::Firm));
+    }
+
+    #[test]
+    fn version_numbers_are_not_private_addresses() {
+        for text in [
+            "<script src=\"/lib-10.1.2.3.js\"></script>",
+            "pacote@10.0.0.1",
+            "Version 10.2.0.1 instalada",
+            "build 192.168.1.4",
+        ] {
+            assert!(private_addresses(text).is_empty(), "{text}");
+        }
+        assert_eq!(
+            private_addresses("api em http://10.0.0.5:8080/"),
+            vec!["10.0.0.5"]
+        );
+        assert_eq!(
+            private_addresses("servidor 192.168.0.10"),
+            vec!["192.168.0.10"]
         );
     }
 }

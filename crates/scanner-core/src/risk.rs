@@ -3,7 +3,8 @@
 //! Não é CVSS nem prova de exploração. Serve para comparar execuções do mesmo alvo e
 //! priorizar correções. Fórmula: parte de 100 e desconta por detector com achado
 //! (cada detector conta uma vez, pela maior severidade): alta 30, média 12, baixa 4,
-//! informativa 1. Com qualquer achado de severidade alta o índice não passa de 55.
+//! informativa 1; crítica 60. Com achado alto o índice não passa de 55, com crítico, de 40.
+//! Achados marcados como falso positivo ou corrigidos não contam.
 
 use crate::{CheckStatus, Finding, Scan, ScanStatus, Severity};
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,8 @@ pub struct RiskSummary {
     pub score: u8,
     /// A, B, C, D ou F.
     pub grade: String,
+    #[serde(default)]
+    pub critical: u32,
     pub high: u32,
     pub medium: u32,
     pub low: u32,
@@ -24,6 +27,7 @@ pub struct RiskSummary {
 
 fn weight(severity: &Severity) -> u32 {
     match severity {
+        Severity::Critical => 60,
         Severity::High => 30,
         Severity::Medium => 12,
         Severity::Low => 4,
@@ -35,7 +39,7 @@ fn weight(severity: &Severity) -> u32 {
 pub fn risk(findings: &[Finding]) -> RiskSummary {
     // Um mesmo detector pode disparar em vários saltos de redirecionamento; conta uma vez.
     let mut worst: BTreeMap<&str, &Severity> = BTreeMap::new();
-    for f in findings {
+    for f in findings.iter().filter(|f| f.status.counts()) {
         let entry = worst.entry(f.detector_id.as_str()).or_insert(&f.severity);
         if weight(&f.severity) > weight(entry) {
             *entry = &f.severity;
@@ -46,6 +50,7 @@ pub fn risk(findings: &[Finding]) -> RiskSummary {
     for severity in worst.values() {
         penalty += weight(severity);
         match severity {
+            Severity::Critical => summary.critical += 1,
             Severity::High => summary.high += 1,
             Severity::Medium => summary.medium += 1,
             Severity::Low => summary.low += 1,
@@ -55,6 +60,9 @@ pub fn risk(findings: &[Finding]) -> RiskSummary {
     let mut score = 100u32.saturating_sub(penalty);
     if summary.high > 0 {
         score = score.min(55);
+    }
+    if summary.critical > 0 {
+        score = score.min(40);
     }
     summary.score = score as u8;
     summary.grade = match score {
@@ -105,6 +113,24 @@ mod tests {
     fn one_high_finding_caps_the_score() {
         let r = risk(&[finding("exposure.git-head", Severity::High)]);
         assert_eq!((r.score, r.grade.as_str(), r.high), (55, "D", 1));
+    }
+
+    #[test]
+    fn critical_finding_caps_lower_than_high() {
+        let r = risk(&[finding("injection.sqli-boolean", Severity::Critical)]);
+        assert_eq!((r.score, r.grade.as_str(), r.critical), (40, "D", 1));
+    }
+
+    #[test]
+    fn false_positives_and_fixed_findings_do_not_count() {
+        let mut fp = finding("exposure.git-head", Severity::High);
+        fp.status = crate::FindingStatus::FalsePositive;
+        let mut fixed = finding("headers.csp", Severity::Medium);
+        fixed.status = crate::FindingStatus::Fixed;
+        let mut confirmed = finding("headers.nosniff", Severity::Low);
+        confirmed.status = crate::FindingStatus::Confirmed;
+        let r = risk(&[fp, fixed, confirmed]);
+        assert_eq!((r.score, r.high, r.medium, r.low), (96, 0, 0, 1));
     }
 
     #[test]

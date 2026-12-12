@@ -35,6 +35,27 @@ pub fn dir() -> Option<PathBuf> {
     Some(base.join("historico"))
 }
 
+/// Acrescenta a declaração de autorização ao registro local `autorizacoes.jsonl` (uma por
+/// linha), para o dono ter o histórico de quais ativos declarou poder auditar, e quando.
+/// Não libera nada: cada auditoria continua exigindo a declaração.
+pub fn record_authorization(auth: &scanner_core::Authorization) -> Result<(), String> {
+    use std::io::Write;
+    let path = dir()
+        .and_then(|d| d.parent().map(|p| p.join("autorizacoes.jsonl")))
+        .ok_or("Pasta de dados indisponível.")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| "Não foi possível criar a pasta de dados.")?;
+    }
+    let mut line = serde_json::to_vec(auth).map_err(|_| "Falha ao registrar a autorização.")?;
+    line.push(b'\n');
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| f.write_all(&line))
+        .map_err(|_| "Falha ao registrar a autorização.".into())
+}
+
 pub fn disabled_by_env() -> bool {
     std::env::var("QYPHER_NO_HISTORY").is_ok_and(|v| !v.is_empty() && v != "0")
 }
@@ -165,6 +186,8 @@ mod tests {
             discovery: false,
             active_checks: false,
             external_hosts: vec![],
+            allow_osv: false,
+            authorization: None,
         };
         let project = Project {
             id: "p".into(),

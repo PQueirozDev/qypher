@@ -47,6 +47,11 @@ pub const SCAN_FLAGS: &[(&str, bool, &str)] = &[
         "Testes ativos não destrutivos (exige --deep)",
     ),
     (
+        "--allow-osv",
+        false,
+        "Consulta o OSV com nome e versão das bibliotecas (exige --deep)",
+    ),
+    (
         "--allow-host",
         true,
         "Autoriza testar um back-end Supabase/Firebase do site (exige --deep)",
@@ -271,6 +276,8 @@ mod tests {
             argv.extend(targets.iter().map(|t| t.to_string()));
             match *flag {
                 "--active" | "--allow-host" => argv.push("--deep".into()),
+                // Em `scan` o OSV vem dos bundles (varredura profunda); em `source`, não.
+                "--allow-osv" if command == "scan" => argv.push("--deep".into()),
                 _ => {}
             }
             argv.push(flag.to_string());

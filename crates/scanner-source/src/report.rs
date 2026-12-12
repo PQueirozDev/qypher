@@ -59,7 +59,7 @@ pub fn render(
 
 fn level(severity: &Severity) -> &'static str {
     match severity {
-        Severity::High => "error",
+        Severity::Critical | Severity::High => "error",
         Severity::Medium | Severity::Low => "warning",
         Severity::Info | Severity::Unrated => "note",
     }

@@ -38,6 +38,15 @@ Ativos: máquina do auditor, banco local, histórico e relatórios. O frontend e
 | Falsa conclusão de correção     | mesma origem/escopo/versão e cobertura concluída; falhas viram inconclusivas                   | uma observação distinta ainda não é prova de correção permanente                                                                      |
 | Cadeia de suprimentos           | lockfiles a gerar, CI, audit, permissões mínimas e sem plugins executáveis                     | release está bloqueada até resolução/validação; assinatura e revisão externas pendentes                                               |
 
+## Motor avançado (rastreamento, APIs, tecnologias)
+
+- **Rastreamento:** só na varredura profunda, só na origem e no prefixo autorizados, profundidade 2, até 20 páginas e no máximo uma fração do orçamento. URLs com query string não são buscadas; links com palavras de mudança de estado (logout, excluir, cancelar, comprar…) e arquivos estáticos são ignorados. Formulários são descritos, nunca enviados, e valores de campo não são guardados.
+- **APIs:** a especificação é lida com limite de 2 MiB. Rotas são testadas só com GET, sem credenciais, sem parâmetros de caminho e no máximo 8; respostas viram contagens e nomes de chave, nunca valores. Não há troca de IDs nem tentativa de contornar controle de acesso.
+- **OSV:** desligado por padrão. Com `--allow-osv`, sai só nome e versão de bibliotecas; DNS fixado e validado, timeouts e limite de 4 MiB, como no gate de código.
+- **Autorização:** a declaração (opção ou confirmação), o momento e o escopo vão para o relatório e para `autorizacoes.jsonl`; o registro não libera auditorias futuras. A redação oculta escopo e hosts externos.
+- **Triagem:** `triagem.json` guarda só prefixos de ID e a situação.
+- **Fora do escopo por decisão do dono:** testes de injeção (SQLi, XSS) não fazem parte desta versão.
+
 ## Exclusões deliberadas
 
 Os prefixos IPv6 `fd00:ec2::/32` e `fd20:ce::/32` são bloqueados conservadoramente mesmo com autorização de rede privada, cobrindo os endpoints de metadados documentados por [AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html) e [Google Cloud](https://docs.cloud.google.com/compute/docs/metadata/overview). O endereço de plataforma Azure `168.63.129.16` também é negado. Novos endpoints de plataforma exigem atualizar a política e as regressões.

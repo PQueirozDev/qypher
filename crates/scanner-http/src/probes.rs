@@ -150,7 +150,7 @@ pub fn source_map_signature(body: &[u8]) -> bool {
 /// Procura segredos embutidos no código-fonte original (`sourcesContent`) de um
 /// source map JÁ baixado. Zero requisições novas; nunca devolve o valor do segredo.
 /// Usa o texto cru (sem lowercase) para preservar prefixos sensíveis a maiúsculas (AWS).
-pub fn source_map_secrets(body: &[u8]) -> Vec<(&'static str, String, Severity)> {
+pub fn source_map_secrets(body: &[u8]) -> Vec<crate::page::SecretHit> {
     let raw = String::from_utf8_lossy(body);
     if !raw.contains("\"sourcesContent\"") {
         return vec![];
@@ -198,8 +198,7 @@ pub(crate) async fn error_page(
                 "Desligue o modo de depuração em produção (DEBUG=False, APP_DEBUG=false, customErrors=On, display_errors=Off) e sirva uma página de erro genérica.",
                 ERROR_REF,
             );
-            f.category = "Exposição".into();
-            f.confidence = "confirmed".into();
+            f.confidence = scanner_core::Confidence::Confirmed;
             f.classification = "exposure".into();
             scan.log(
                 "discovery.exposed",
@@ -285,8 +284,7 @@ pub async fn directory_listings(
                 "Desative a listagem (Apache: Options -Indexes; nginx: autoindex off) e sirva só os arquivos necessários.",
                 A05_REF,
             );
-            f.category = "Exposição".into();
-            f.confidence = "confirmed".into();
+            f.confidence = scanner_core::Confidence::Confirmed;
             f.classification = "exposure".into();
             scan.log(
                 "discovery.exposed",
@@ -423,6 +421,44 @@ pub(crate) async fn script_bundles(
         if status == 200 {
             hints.collect(&source);
         }
+        if status == 200 {
+            let libraries = crate::tech::from_bundle(&source);
+            let old: Vec<String> = libraries
+                .iter()
+                .filter_map(crate::tech::outdated)
+                .map(|(name, version, why)| format!("{name} {version} (banner do bundle): {why}"))
+                .collect();
+            crate::tech::remember(scan, libraries);
+            if !old.is_empty() {
+                let mut f = Finding::at(
+                    "page.outdated-library",
+                    target.as_str(),
+                    "Biblioteca JavaScript com vulnerabilidade conhecida",
+                    Severity::Medium,
+                    &old.join("; "),
+                    "Versões com falhas públicas podem ser exploradas quando a aplicação usa as funções afetadas. A versão foi lida do comentário de licença no topo do bundle.",
+                    "Atualize para a versão estável mais recente da biblioteca e gere o build de novo.",
+                    crate::page::A06_REF,
+                );
+                f.confidence = scanner_core::Confidence::Firm;
+                if !scan
+                    .findings
+                    .iter()
+                    .any(|e| e.detector_id == f.detector_id && e.evidence == f.evidence)
+                {
+                    scan.findings.push(f);
+                }
+            }
+            if let Some(f) = crate::page::public_key_finding(&source, target.as_str()) {
+                if !scan
+                    .findings
+                    .iter()
+                    .any(|e| e.detector_id == f.detector_id && e.evidence == f.evidence)
+                {
+                    scan.findings.push(f);
+                }
+            }
+        }
         let matched = if status == 200 {
             crate::page::secrets(&source)
         } else {
@@ -466,7 +502,7 @@ pub(crate) async fn script_bundles(
         } else {
             let evidence = matched
                 .iter()
-                .map(|(kind, hint, _)| format!("{kind} [{hint}]"))
+                .map(|(kind, hint, _, _)| format!("{kind} [{hint}]"))
                 .collect::<Vec<_>>()
                 .join("; ");
             let mut finding = Finding::at(id, target.as_str(), "Possível segredo privado em bundle JavaScript público", crate::page::worst(&matched),
@@ -474,8 +510,7 @@ pub(crate) async fn script_bundles(
                 "O padrão pode ser uma credencial privada incluída no build público. Sua validade não foi testada; fixtures e exemplos podem ser falsos positivos.",
                 "Confirme sem divulgar o valor. Se for segredo real, revogue/rotacione, remova do build e mova o acesso privilegiado para o servidor. Não trate configurações públicas Firebase/Supabase como credenciais privadas por si só.",
                 "OWASP Secrets Management — https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html");
-            finding.category = "Leak Hunter / JavaScript".into();
-            finding.confidence = "heuristic".into();
+            finding.confidence = crate::page::confidence(&matched);
             finding.classification = "potential".into();
             finding.detector_version = "1.1.0".into();
             scan.findings.push(finding.clone());
@@ -545,8 +580,7 @@ fn evaluate_map(
         "Não publique arquivos .map em produção (nem mapas embutidos no bundle), ou restrinja o acesso e envie os source maps só para a ferramenta de monitoramento de erros.",
         A05_REF,
     );
-    f.category = "Exposição".into();
-    f.confidence = "confirmed".into();
+    f.confidence = scanner_core::Confidence::Confirmed;
     f.classification = "exposure".into();
     scan.findings.push(f.clone());
     scan.checks.push(check(
@@ -562,7 +596,7 @@ fn evaluate_map(
     if !leaked.is_empty() {
         let evidence = leaked
             .iter()
-            .map(|(label, hint, _)| format!("{label} [{hint}]"))
+            .map(|(label, hint, _, _)| format!("{label} [{hint}]"))
             .collect::<Vec<_>>()
             .join("; ");
         let mut sf = Finding::at(
@@ -575,8 +609,7 @@ fn evaluate_map(
             "Remova arquivos .map de produção e rotacione qualquer segredo que estava no bundle. Mantenha segredos apenas no servidor ou em um cofre.",
             A05_REF,
         );
-        sf.category = "Exposição".into();
-        sf.confidence = "heuristic".into();
+        sf.confidence = crate::page::confidence(&leaked);
         sf.classification = "potential".into();
         sf.detector_version = "1.0.0".into();
         scan.findings.push(sf.clone());
@@ -764,11 +797,11 @@ mod tests {
         );
         let found = source_map_secrets(map.as_bytes());
         assert!(
-            found.iter().any(|(_, _, s)| *s == Severity::High),
+            found.iter().any(|(_, _, s, _)| *s == Severity::High),
             "deveria achar o token embutido"
         );
         assert!(
-            found.iter().all(|(_, hint, _)| !hint.contains(&key)),
+            found.iter().all(|(_, hint, _, _)| !hint.contains(&key)),
             "o valor completo nunca pode aparecer"
         );
         // Sem sourcesContent (só mappings) não há código-fonte embutido para varrer.
@@ -809,6 +842,8 @@ mod tests {
             discovery: true,
             active_checks: false,
             external_hosts: vec![],
+            allow_osv: false,
+            authorization: None,
         };
         let mut scan = Scan::new(config);
         let client = Client::builder()
@@ -834,7 +869,8 @@ mod tests {
         assert_eq!(scan.request_count, 1);
         assert_eq!(scan.findings.len(), 1);
         assert_eq!(scan.findings[0].detector_id, "page.bundle-secret");
-        assert_eq!(scan.findings[0].confidence, "heuristic");
+        // Formato de provedor reconhecido: observado (a validade nunca é testada).
+        assert_eq!(scan.findings[0].confidence, scanner_core::Confidence::Firm);
         assert!(scan
             .checks
             .iter()
@@ -860,6 +896,8 @@ mod tests {
             discovery: false,
             active_checks: true,
             external_hosts: vec![],
+            allow_osv: false,
+            authorization: None,
         });
         http_redirect(&mut scan, &url, &CancellationToken::new())
             .await

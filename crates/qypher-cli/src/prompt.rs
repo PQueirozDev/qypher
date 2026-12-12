@@ -38,6 +38,7 @@ impl Assistant {
 
 fn severity_label(severity: &Severity) -> &'static str {
     match severity {
+        Severity::Critical => "Crítica",
         Severity::High => "Alta",
         Severity::Medium => "Média",
         Severity::Low => "Baixa",
@@ -172,7 +173,7 @@ pub fn build(target: &str, findings: &[&Finding], assistant: Assistant) -> Strin
                 "rule": clean(&f.detector_id),
                 "title": clean(&f.title),
                 "severity": severity_label(&f.severity),
-                "confidence": clean(&f.confidence),
+                "confidence": f.confidence.label(),
                 "classification": clean(&f.classification),
                 "location": clean(&safe_location(&f.location)),
                 "evidence": clean(&f.evidence),
