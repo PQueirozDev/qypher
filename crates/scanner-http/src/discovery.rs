@@ -1464,6 +1464,136 @@ async fn cors_reflection(
     Ok(reflected_any)
 }
 
+/// Reconhece mensagens de erro SQL comuns. É um sinal de comportamento, não prova
+/// exploração: a sonda envia apenas uma aspa isolada em parâmetro GET, sem operadores booleanos,
+/// UNION, time-delay, leitura ou alteração de dados.
+fn sql_error_signature(body: &str) -> Option<&'static str> {
+    let t = body.to_ascii_lowercase();
+    [
+        ("you have an error in your sql syntax", "erro de sintaxe SQL (MySQL/MariaDB)"),
+        ("sqlstate[", "erro SQLSTATE"),
+        ("syntax error at or near", "erro de sintaxe SQL (PostgreSQL)"),
+        ("unclosed quotation mark after the character string", "erro de aspas SQL (SQL Server)"),
+        ("ora-01756", "erro de aspas SQL (Oracle)"),
+        ("sqlite3::sqlexception", "exceção SQL do SQLite"),
+        ("jdbc sql exception", "exceção SQL JDBC"),
+    ]
+    .into_iter()
+    .find_map(|(needle, label)| t.contains(needle).then_some(label))
+}
+
+/// Executa somente sondas GET sobre parâmetros de consulta não sensíveis já encontrados
+/// durante o rastreamento. Nenhum formulário é enviado e nenhum valor real é coletado.
+async fn injection_probes(
+    scan: &mut Scan,
+    client: &Client,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    const SQL_ID: &str = "active.sqli-error-signal";
+    const XSS_ID: &str = "active.xss-reflection";
+    const CANARY: &str = "<qypher-probe-7f3a>";
+
+    let sensitive = [
+        "token", "secret", "password", "passwd", "auth", "session", "cookie",
+        "csrf", "xsrf", "api_key", "apikey", "key", "signature", "sig",
+        "code", "otp", "email", "phone",
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    let candidates: Vec<Parameter> = scan
+        .inventory
+        .parameters
+        .iter()
+        .filter(|p| p.method.eq_ignore_ascii_case("GET") && p.source == "query")
+        .filter(|p| {
+            let name = p.name.to_ascii_lowercase();
+            !name.is_empty()
+                && !sensitive.iter().any(|part| name.contains(part))
+                && seen.insert((p.endpoint.clone(), name))
+        })
+        .filter(|p| Url::parse(&p.endpoint).is_ok_and(|u| scan.config.check_url(&u).is_ok()))
+        .take(2)
+        .cloned()
+        .collect();
+
+    for parameter in candidates {
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let Ok(endpoint) = Url::parse(&parameter.endpoint) else {
+            continue;
+        };
+
+        // SQLi: aspa única, sem lógica booleana, delay, UNION ou payload de extração.
+        let mut sql_target = endpoint.clone();
+        sql_target.query_pairs_mut().clear().append_pair(&parameter.name, "'");
+        if let Some(response) = send_scoped(
+            scan, client, cancel, SQL_ID, Method::GET, &sql_target, &endpoint, None,
+        ).await? {
+            let status = response.status().as_u16();
+            if let Some(body) = read_for_check(scan, SQL_ID, &endpoint, response, BODY_LIMIT, cancel).await? {
+                let content = String::from_utf8_lossy(&body.bytes);
+                if let Some(signal) = sql_error_signature(&content) {
+                    let mut f = Finding::at(
+                        SQL_ID,
+                        endpoint.as_str(),
+                        "Possível tratamento inseguro de entrada em consulta SQL",
+                        Severity::Medium,
+                        &format!("Uma aspa isolada no parâmetro GET {} provocou uma resposta com assinatura de {signal}. Nenhum dado foi consultado ou alterado.", parameter.name),
+                        "A resposta sugere que a entrada pode alcançar uma consulta SQL sem tratamento adequado. Isso não confirma SQL Injection explorável; a mensagem pode vir de validação ou de um componente intermediário.",
+                        "Use consultas parametrizadas/prepared statements, valide o tipo esperado e não devolva mensagens internas do banco ao visitante. Confirme em homologação com dados sintéticos.",
+                        "OWASP WSTG-INPV-05 — https://owasp.org/www-project-web-security-testing-guide/");
+                    f.confidence = Confidence::Tentative;
+                    f.classification = "injection".into();
+                    scan.findings.push(f.clone());
+                    scan.checks.push(check(SQL_ID, &endpoint, CheckStatus::Finding,
+                        "Assinatura de erro SQL após sonda inerte; validar manualmente em homologação.", Some(f)));
+                } else if body.complete && (200..500).contains(&status) {
+                    scan.checks.push(check(SQL_ID, &endpoint, CheckStatus::Passed,
+                        "Nenhuma assinatura de erro SQL observada após aspa isolada.", None));
+                } else {
+                    scan.checks.push(check(SQL_ID, &endpoint, CheckStatus::Error,
+                        "Resposta incompleta ou erro HTTP; resultado inconclusivo.", None));
+                }
+            }
+        }
+
+        // XSS: marcador HTML customizado e inerte. Não contém script, evento ou URL executável.
+        let mut xss_target = endpoint.clone();
+        xss_target.query_pairs_mut().clear().append_pair(&parameter.name, CANARY);
+        if let Some(response) = send_scoped(
+            scan, client, cancel, XSS_ID, Method::GET, &xss_target, &endpoint, None,
+        ).await? {
+            let status = response.status().as_u16();
+            if let Some(body) = read_for_check(scan, XSS_ID, &endpoint, response, BODY_LIMIT, cancel).await? {
+                let content = String::from_utf8_lossy(&body.bytes);
+                if content.contains(CANARY) {
+                    let mut f = Finding::at(
+                        XSS_ID,
+                        endpoint.as_str(),
+                        "Entrada refletida sem escape HTML (sinal de XSS)",
+                        Severity::Low,
+                        &format!("O marcador inerte foi refletido sem codificação no parâmetro GET {}. Nenhum JavaScript foi enviado ou executado.", parameter.name),
+                        "A reflexão em HTML sem codificação contextual pode permitir Cross-Site Scripting dependendo do contexto exato de inserção. Esta sonda não executa código e não confirma XSS explorável.",
+                        "Codifique a saída conforme o contexto (HTML, atributo, URL ou JavaScript), use templates com escape automático e evite inserir entrada em sinks HTML.",
+                        "OWASP WSTG-INPV-01 — https://owasp.org/www-project-web-security-testing-guide/");
+                    f.confidence = Confidence::Tentative;
+                    f.classification = "injection".into();
+                    scan.findings.push(f.clone());
+                    scan.checks.push(check(XSS_ID, &endpoint, CheckStatus::Finding,
+                        "Marcador HTML inerte refletido sem escape; contexto precisa de validação manual.", Some(f)));
+                } else if body.complete && (200..500).contains(&status) {
+                    scan.checks.push(check(XSS_ID, &endpoint, CheckStatus::Passed,
+                        "Marcador não foi refletido literalmente na resposta.", None));
+                } else {
+                    scan.checks.push(check(XSS_ID, &endpoint, CheckStatus::Error,
+                        "Resposta incompleta ou erro HTTP; resultado inconclusivo.", None));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn active(
     scan: &mut Scan,
     url: &Url,
@@ -1472,7 +1602,7 @@ pub async fn active(
 ) -> Result<(), String> {
     scan.log(
         "active.start",
-        "Testes ativos não destrutivos iniciados (CORS, métodos HTTP e introspecção GraphQL).",
+        "Testes ativos não destrutivos iniciados (CORS, sondas SQLi/XSS inertes, métodos HTTP, GraphQL e observação de WAF/rate limit).",
         LogLevel::Info,
     );
 
@@ -1499,7 +1629,10 @@ pub async fn active(
         }
     }
 
-    // 2. Métodos anunciados em OPTIONS. PUT/DELETE não são enviados, só lidos do cabeçalho Allow.
+    // Sondas de injeção limitadas a GET e parâmetros não sensíveis do inventário.
+    injection_probes(scan, client, cancel).await?;
+
+    // 3. Métodos anunciados em OPTIONS. PUT/DELETE não são enviados, só lidos do cabeçalho Allow.
     let id = "active.http-methods";
     if let Some(response) = send(scan, client, cancel, id, Method::OPTIONS, url, None).await? {
         let allow = ["allow", "access-control-allow-methods"]
@@ -1537,7 +1670,7 @@ pub async fn active(
         }
     }
 
-    // 3. TRACE habilitado (Cross-Site Tracing). TRACE não altera estado no servidor.
+    // 4. TRACE habilitado (Cross-Site Tracing). TRACE não altera estado no servidor.
     let id = "active.trace";
     if let Some(response) = send(scan, client, cancel, id, Method::TRACE, url, None).await? {
         let echoed = response.status().as_u16() == 200
@@ -1567,7 +1700,7 @@ pub async fn active(
         }
     }
 
-    // 4. Introspecção GraphQL: um POST de leitura com a consulta mínima do esquema.
+    // 5. Introspecção GraphQL: um POST de leitura com a consulta mínima do esquema.
     let id = "active.graphql-introspection";
     // Caminhos fixos e, no máximo, um caminho GraphQL a mais achado nos bundles.
     let mut graphql: Vec<Url> = GRAPHQL_PATHS
@@ -1662,6 +1795,29 @@ mod tests {
         assert_eq!(unmatched(302, true, "x", true).0, CheckStatus::Passed);
     }
     use super::*;
+
+    #[test]
+    fn sql_error_signatures_are_recognized_without_payload_execution() {
+        assert_eq!(
+            sql_error_signature("SQLSTATE[42000]: syntax error"),
+            Some("erro SQLSTATE")
+        );
+        assert_eq!(
+            sql_error_signature("syntax error at or near"),
+            Some("erro de sintaxe SQL (PostgreSQL)")
+        );
+        assert_eq!(sql_error_signature("consulta inválida"), None);
+    }
+
+    #[test]
+    fn xss_canary_is_inert_markup_and_not_a_script() {
+        let canary = "<qypher-probe-7f3a>";
+        assert!(!canary.contains("script"));
+        assert!(!canary.contains("onerror"));
+        assert!(!canary.contains("javascript:"));
+        assert!("valor <qypher-probe-7f3a>".contains(canary));
+        assert!("valor &lt;qypher-probe-7f3a&gt;".contains("&lt;"));
+    }
 
     fn exposure(slug: &str) -> Exposure {
         catalog().into_iter().find(|e| e.slug == slug).unwrap()
