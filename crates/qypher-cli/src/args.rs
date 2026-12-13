@@ -8,6 +8,7 @@ Qypher — auditoria de segurança de sites pelo terminal, local e sem conta.
 Uso:
   qypher                           Sessão interativa: cole um endereço ou use comandos /
   qypher scan <URL> [opções]       Auditoria web do site (somente com autorização)
+  qypher derrube <URL> [opções]    Atalho: auditoria profunda + testes ativos não destrutivos
   qypher source <PASTA> [opções]   Gate pré-deploy do código local (leitura apenas)
   qypher view <RELATÓRIO.json>     Mostra um relatório salvo; --html/--pdf/--sarif convertem
   qypher diff <ANTES.json> <DEPOIS.json>
@@ -23,7 +24,8 @@ Uso:
   qypher version                   Versão do motor
   qypher help                      Esta ajuda
 
-Em português: auditar, codigo, ver, comparar, historico, atualizar, diagnostico, ajuda.
+Em português: auditar, derrube, codigo, ver, comparar, historico, atualizar, diagnostico, ajuda.
+O comando derrube NÃO derruba o alvo: reúne verificações profundas e sondas seguras.
 Aviso de versão nova: uma consulta por dia ao GitHub; QYPHER_NO_UPDATE_CHECK=1 desliga.
 
 Opções de `scan`:
@@ -210,6 +212,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         "help" | "ajuda" => Ok(Command::Help),
         "version" | "versao" | "versão" | "--version" | "-V" => Ok(Command::Version),
         "scan" | "auditar" => parse_scan(args).map(Command::Scan),
+        "derrube" => parse_derrube(args).map(Command::Scan),
         "source" | "codigo" | "código" => parse_source(args).map(Command::Source),
         "view" | "ver" => parse_view(args).map(Command::View),
         "diff" | "comparar" => parse_diff(args).map(Command::Diff),
@@ -242,6 +245,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
         other => Err(format!("Comando desconhecido: {other}. Use `qypher help`.")),
     }
+}
+
+/// Atalho único para a auditoria profunda: mantém autorização explícita e limites existentes.
+fn parse_derrube(args: impl Iterator<Item = String>) -> Result<ScanArgs, String> {
+    let mut expanded = vec!["--deep".to_string(), "--active".to_string()];
+    expanded.extend(args);
+    parse_scan(expanded.into_iter())
 }
 
 fn parse_scan(mut args: impl Iterator<Item = String>) -> Result<ScanArgs, String> {
@@ -495,6 +505,16 @@ mod tests {
     fn run(args: &[&str]) -> Result<Command, String> {
         parse(args.iter().map(|a| a.to_string()))
     }
+    #[test]
+    fn derrube_is_a_deep_active_audit_without_bypassing_authorization() {
+        let Command::Scan(a) = run(&["derrube", "https://a.com"]).unwrap() else {
+            panic!("derrube deve mapear para scan");
+        };
+        assert!(a.deep && a.active);
+        assert!(!a.authorized, "o atalho nunca presume autorização");
+        assert_eq!(a.url, "https://a.com");
+    }
+
     #[test]
     fn scan_accepts_portuguese_and_english_flags() {
         let Command::Scan(a) = run(&[
