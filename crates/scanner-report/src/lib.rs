@@ -687,7 +687,8 @@ mod tests {
         assert!(!parsed.get_pages().is_empty());
     }
 }
-\n#[cfg(test)]
+
+#[cfg(test)]
 mod key_redaction_tests {
     use super::*;
 
