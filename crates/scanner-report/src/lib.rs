@@ -99,12 +99,12 @@ pub fn build(project: &Project, scan: &Scan, redact: bool) -> Report {
         "A busca por arquivos expostos e a análise do HTML não foram executadas nesta auditoria.".into()
     });
     limitations.push(if scan.config.active_checks {
-        "Testes ativos limitados a reflexão de origem CORS, métodos HTTP anunciados, TRACE e introspecção GraphQL (consulta mínima do esquema) dentro do escopo autorizado. Nenhum payload de exploração foi enviado.".into()
+        "Testes ativos limitados a CORS, métodos HTTP anunciados, TRACE, introspecção GraphQL e sondas de sinal para SQLi/XSS: uma aspa isolada e um marcador HTML inerte, somente em até dois parâmetros GET não sensíveis já descobertos. Não há execução de JavaScript, escrita ou leitura de dados; os sinais não confirmam exploração.".into()
     } else {
         "Nenhum teste ativo foi executado nesta auditoria.".into()
     });
     limitations.extend([
-        "Não foram testados XSS, injeção de SQL, autenticação, autorização nem lógica de negócio.".to_string(),
+        "As sondas de SQLi/XSS são apenas indicadores inertes e não confirmam explorabilidade. Autenticação, autorização e lógica de negócio não são testadas pela varredura web comum; use contas e dados sintéticos em um cenário de laboratório dedicado.".to_string(),
         "O índice de postura é um resumo interno dos achados; não é CVSS. Versões de software vêm de cabeçalhos, nomes de arquivo e banners de licença dos bundles e precisam de confirmação.".to_string(),
         "Verificações automatizadas não substituem um teste de invasão manual.".to_string(),
     ]);
@@ -158,8 +158,24 @@ fn scrub_urls(text: &str) -> String {
     out
 }
 
+fn is_key_or_secret_finding(f: &Finding) -> bool {
+    matches!(
+        f.detector_id.as_str(),
+        "page.bundle-secret" | "exposure.source-map-secret" | "page.public-key"
+    )
+}
+
 fn redact_finding(f: &mut Finding) {
-    f.location = "[URL ocultada]".into();
+    // Em achados de chave/segredo, preserve apenas o caminho do arquivo (nunca query,
+    // hostname ou credenciais). Isso permite ao responsável localizar o bundle no build.
+    if is_key_or_secret_finding(f) {
+        let path = url::Url::parse(&f.location)
+            .map(|url| url.path().to_string())
+            .unwrap_or_else(|_| "[caminho indisponível]".into());
+        f.location = format!("[origem ocultada]{path}");
+    } else {
+        f.location = "[URL ocultada]".into();
+    }
     f.sample = None;
     if f.detector_id == "cookies.attributes" {
         f.evidence = "Cookies com atributos a revisar. Nomes ocultados para exportação.".into();
@@ -282,7 +298,7 @@ pub fn html(report: &Report) -> Vec<u8> {
             .filter(|f| f.severity == sev && f.status.counts())
             .count()
     };
-    let mut c = format!("<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src 'none'\"><title>Qypher · relatório</title><style>body{{font:15px/1.6 system-ui,sans-serif;color:#161b26;max-width:980px;margin:48px auto;padding:24px}}h1{{font-size:36px;border-bottom:4px solid #3f5fc0;padding-bottom:20px}}small{{color:#5b6472}}article{{border:1px solid #cdd3df;border-radius:12px;padding:24px;margin:20px 0;break-inside:avoid}}code,pre{{white-space:pre-wrap;overflow-wrap:anywhere}}table{{width:100%;border-collapse:collapse}}td,th{{text-align:left;padding:10px;border-bottom:1px solid #d9dee8}}.pill{{color:#3f5fc0}}@media print{{body{{margin:0;max-width:none}}}}</style><header><small>SEGURANÇA DE APLICAÇÕES / RELATÓRIO LOCAL</small><h1>Qypher<span class=\"pill\">.</span></h1><h2>{}</h2></header>", e(&report.project.name));
+    let mut c = format!("<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src 'none'\"><title>Qypher · relatório</title><style>body{{font:15px/1.6 system-ui,sans-serif;color:#161b26;max-width:980px;margin:48px auto;padding:24px}}h1{{font-size:36px;border-bottom:4px solid #3f5fc0;padding-bottom:20px}}small{{color:#5b6472}}article{{border:1px solid #cdd3df;border-radius:12px;padding:24px;margin:20px 0;break-inside:avoid}}code,pre{{white-space:pre-wrap;overflow-wrap:anywhere}}table{{width:100%;border-collapse:collapse}}td,th{{text-align:left;padding:10px;border-bottom:1px solid #d9dee8}}.pill{{color:#3f5fc0}}.secret-callout{{border:2px solid #b54708;background:#fff7ed}}.public-key-callout{{border:2px solid #2563eb;background:#eff6ff}}.secret-callout h3{{color:#9a3412}}.public-key-callout h3{{color:#1d4ed8}}@media print{{body{{margin:0;max-width:none}}}}</style><header><small>SEGURANÇA DE APLICAÇÕES / RELATÓRIO LOCAL</small><h1>Qypher<span class=\"pill\">.</span></h1><h2>{}</h2></header>", e(&report.project.name));
     // 1. Resumo executivo
     c.push_str(&format!("<h2>1. Resumo executivo</h2><p>{} achado(s) em {} requisição(ões). Estado: {}. {}</p><table><tr><th>Crítica</th><th>Alta</th><th>Média</th><th>Baixa</th><th>Informativa</th></tr><tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr></table>",
         s.findings.len(), s.request_count, s.status.label(),
@@ -328,6 +344,29 @@ pub fn html(report: &Report) -> Vec<u8> {
     c.push_str("</ul>");
     // 5. Vulnerabilidades encontradas
     c.push_str("<h2>5. Achados</h2>");
+    let key_findings: Vec<&Finding> = s
+        .findings
+        .iter()
+        .filter(|f| is_key_or_secret_finding(f))
+        .collect();
+    if !key_findings.is_empty() {
+        c.push_str("<h3>Chaves e segredos identificados</h3><p>Os valores abaixo aparecem sempre mascarados. A validade das credenciais não foi testada. Chaves públicas são separadas de segredos privados e não representam vazamento por si só.</p>");
+        for f in key_findings {
+            let (class, heading) = if f.detector_id == "page.public-key" {
+                ("public-key-callout", "Chave pública identificada")
+            } else {
+                ("secret-callout", "Possível segredo em código público")
+            };
+            c.push_str(&format!(
+                "<article class=\\"{}\\"><h3>{}</h3><p><b>Arquivo/recurso:</b> <code>{}</code></p><p><b>Tipo e prévia mascarada:</b> {}</p><p><b>Orientação:</b> {}</p></article>",
+                class,
+                e(heading),
+                e(&f.location),
+                e(&f.evidence),
+                e(&f.recommendation)
+            ));
+        }
+    }
     if s.findings.is_empty() {
         c.push_str("<p>Nenhum achado observado nesta cobertura. Isso não comprova ausência de vulnerabilidades.</p>");
     }
