@@ -49,6 +49,14 @@ Abra o terminal em qualquer pasta e digite:
 qypher
 ```
 
+Para executar tudo em uma única chamada, use `derrube` (o nome é um atalho de auditoria, não um ataque):
+
+```powershell
+qypher derrube https://meu-site.com
+```
+
+Esse atalho ativa a varredura profunda e os testes ativos já existentes, mantendo a confirmação de autorização, o escopo, os limites de requisições e as proteções de rede. Ele não tenta derrubar o serviço, não faz flood/DDoS, não força login e não extrai dados. Também aceita as opções de relatório (`--html`, `--json`, `--pdf`, `--sarif`) e de escopo (`--path`).
+
 Cole o endereço do site e confirme que você tem autorização para auditá-lo. Os comandos começam com `/`, e a lista aparece enquanto você digita (↑↓ escolhe, Tab completa):
 
 | Comando | O que faz |
