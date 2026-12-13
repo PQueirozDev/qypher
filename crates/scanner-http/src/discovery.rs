@@ -1549,7 +1549,10 @@ async fn injection_probes(
 
         // SQLi: aspa única, sem lógica booleana, delay, UNION ou payload de extração.
         let mut sql_target = endpoint.clone();
-        sql_target.query_pairs_mut().clear().append_pair(&parameter.name, "'");
+        sql_target
+            .query_pairs_mut()
+            .clear()
+            .append_pair(&parameter.name, "'");
         if let Some(response) = send_scoped(
             scan,
             client,
@@ -1609,7 +1612,10 @@ async fn injection_probes(
 
         // XSS: marcador HTML customizado e inerte. Não contém script, evento ou URL executável.
         let mut xss_target = endpoint.clone();
-        xss_target.query_pairs_mut().clear().append_pair(&parameter.name, CANARY);
+        xss_target
+            .query_pairs_mut()
+            .clear()
+            .append_pair(&parameter.name, CANARY);
         if let Some(response) = send_scoped(
             scan,
             client,
