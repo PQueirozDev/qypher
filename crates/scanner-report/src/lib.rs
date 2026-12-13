@@ -235,7 +235,7 @@ pub fn methodology(scan: &Scan) -> Vec<String> {
         out.push("Varredura profunda: análise do HTML, rastreamento de links da própria origem (sem enviar formulários), catálogo fixo de arquivos expostos validado por assinatura, bundles JavaScript e source maps (segredos mascarados), especificação OpenAPI e rotas de API protegidas testadas só com GET sem credenciais, DNS de e-mail e identificação de tecnologias.".into());
     }
     if c.active_checks {
-        out.push("Testes ativos não destrutivos: reflexão de origem CORS, métodos HTTP anunciados, TRACE, introspecção GraphQL mínima, redirecionamento aberto com domínio reservado e sondas de versão/cifra TLS (só ClientHello).".into());
+        out.push("Testes ativos não destrutivos: CORS, métodos HTTP anunciados, TRACE, introspecção GraphQL mínima, redirecionamento aberto com domínio reservado, sondas de versão/cifra TLS (só ClientHello) e sinais inertes de SQLi/XSS (aspa isolada e marcador HTML sem JavaScript), limitados a parâmetros GET não sensíveis descobertos. Esses sinais não provam exploração.".into());
     }
     if c.allow_osv {
         out.push("Correlação de versões com a base pública OSV (api.osv.dev), enviando só nome e versão das bibliotecas.".into());
@@ -358,7 +358,7 @@ pub fn html(report: &Report) -> Vec<u8> {
                 ("secret-callout", "Possível segredo em código público")
             };
             c.push_str(&format!(
-                "<article class=\\"{}\\"><h3>{}</h3><p><b>Arquivo/recurso:</b> <code>{}</code></p><p><b>Tipo e prévia mascarada:</b> {}</p><p><b>Orientação:</b> {}</p></article>",
+                "<article class=\"{}\"><h3>{}</h3><p><b>Arquivo/recurso:</b> <code>{}</code></p><p><b>Tipo e prévia mascarada:</b> {}</p><p><b>Orientação:</b> {}</p></article>",
                 class,
                 e(heading),
                 e(&f.location),
@@ -680,3 +680,27 @@ mod tests {
         assert!(!parsed.get_pages().is_empty());
     }
 }
+\n#[cfg(test)]
+mod key_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn redacted_secret_callout_keeps_file_path_but_hides_origin() {
+        let mut finding = Finding::at(
+            "page.bundle-secret",
+            "https://private.example/assets/chunks/app.js?cache=secret",
+            "Possible secret",
+            Severity::High,
+            "token pessoal GitHub [ghp_…(40 caracteres)]",
+            "Possível credencial publicada",
+            "Revogue e rotacione a credencial real.",
+            "ref",
+        );
+        redact_finding(&mut finding);
+        assert_eq!(finding.location, "[origem ocultada]/assets/chunks/app.js");
+        assert!(finding.evidence.contains("ghp_…"));
+        assert!(!finding.location.contains("private.example"));
+        assert!(!finding.location.contains("cache="));
+    }
+}
+
