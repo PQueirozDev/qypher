@@ -748,15 +748,15 @@ pub fn finding(style: &Style, f: &Finding, icon: Option<String>) -> String {
     let public_key_finding = f.detector_id == "page.public-key";
     if secret_finding {
         out.push_str(&style.bold(
-            "  [SEGREDO POTENCIAL LOCALIZADO — VALOR MASCARADO]\\n",
+            "  [SEGREDO POTENCIAL LOCALIZADO — VALOR MASCARADO]\n",
         ));
         out.push_str(&style.wrap(&printable(&f.evidence, 900), 2));
         out.push_str(&style.dim(
-            "  A validade não foi testada. Se a credencial for real, revogue/rotacione e remova-a do build público.\\n",
+            "  A validade não foi testada. Se a credencial for real, revogue/rotacione e remova-a do build público.\n",
         ));
     } else if public_key_finding {
         out.push_str(&style.bold(
-            "  [CHAVE PÚBLICA IDENTIFICADA — NÃO É VAZAMENTO POR SI SÓ]\\n",
+            "  [CHAVE PÚBLICA IDENTIFICADA — NÃO É VAZAMENTO POR SI SÓ]\n",
         ));
         out.push_str(&style.wrap(&printable(&f.evidence, 600), 2));
     } else if !f.evidence.is_empty() {
