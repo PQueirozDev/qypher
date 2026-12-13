@@ -1470,10 +1470,19 @@ async fn cors_reflection(
 fn sql_error_signature(body: &str) -> Option<&'static str> {
     let t = body.to_ascii_lowercase();
     [
-        ("you have an error in your sql syntax", "erro de sintaxe SQL (MySQL/MariaDB)"),
+        (
+            "you have an error in your sql syntax",
+            "erro de sintaxe SQL (MySQL/MariaDB)",
+        ),
         ("sqlstate[", "erro SQLSTATE"),
-        ("syntax error at or near", "erro de sintaxe SQL (PostgreSQL)"),
-        ("unclosed quotation mark after the character string", "erro de aspas SQL (SQL Server)"),
+        (
+            "syntax error at or near",
+            "erro de sintaxe SQL (PostgreSQL)",
+        ),
+        (
+            "unclosed quotation mark after the character string",
+            "erro de aspas SQL (SQL Server)",
+        ),
         ("ora-01756", "erro de aspas SQL (Oracle)"),
         ("sqlite3::sqlexception", "exceção SQL do SQLite"),
         ("jdbc sql exception", "exceção SQL JDBC"),
@@ -1494,9 +1503,24 @@ async fn injection_probes(
     const CANARY: &str = "<qypher-probe-7f3a>";
 
     let sensitive = [
-        "token", "secret", "password", "passwd", "auth", "session", "cookie",
-        "csrf", "xsrf", "api_key", "apikey", "key", "signature", "sig",
-        "code", "otp", "email", "phone",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "auth",
+        "session",
+        "cookie",
+        "csrf",
+        "xsrf",
+        "api_key",
+        "apikey",
+        "key",
+        "signature",
+        "sig",
+        "code",
+        "otp",
+        "email",
+        "phone",
     ];
     let mut seen = std::collections::BTreeSet::new();
     let candidates: Vec<Parameter> = scan
@@ -1527,10 +1551,21 @@ async fn injection_probes(
         let mut sql_target = endpoint.clone();
         sql_target.query_pairs_mut().clear().append_pair(&parameter.name, "'");
         if let Some(response) = send_scoped(
-            scan, client, cancel, SQL_ID, Method::GET, &sql_target, &endpoint, None,
-        ).await? {
+            scan,
+            client,
+            cancel,
+            SQL_ID,
+            Method::GET,
+            &sql_target,
+            &endpoint,
+            None,
+        )
+        .await?
+        {
             let status = response.status().as_u16();
-            if let Some(body) = read_for_check(scan, SQL_ID, &endpoint, response, BODY_LIMIT, cancel).await? {
+            if let Some(body) =
+                read_for_check(scan, SQL_ID, &endpoint, response, BODY_LIMIT, cancel).await?
+            {
                 let content = String::from_utf8_lossy(&body.bytes);
                 if let Some(signal) = sql_error_signature(&content) {
                     let mut f = Finding::at(
@@ -1545,14 +1580,29 @@ async fn injection_probes(
                     f.confidence = Confidence::Tentative;
                     f.classification = "injection".into();
                     scan.findings.push(f.clone());
-                    scan.checks.push(check(SQL_ID, &endpoint, CheckStatus::Finding,
-                        "Assinatura de erro SQL após sonda inerte; validar manualmente em homologação.", Some(f)));
+                    scan.checks.push(check(
+                        SQL_ID,
+                        &endpoint,
+                        CheckStatus::Finding,
+                        "Assinatura de erro SQL após sonda inerte; validar manualmente em homologação.",
+                        Some(f),
+                    ));
                 } else if body.complete && (200..500).contains(&status) {
-                    scan.checks.push(check(SQL_ID, &endpoint, CheckStatus::Passed,
-                        "Nenhuma assinatura de erro SQL observada após aspa isolada.", None));
+                    scan.checks.push(check(
+                        SQL_ID,
+                        &endpoint,
+                        CheckStatus::Passed,
+                        "Nenhuma assinatura de erro SQL observada após aspa isolada.",
+                        None,
+                    ));
                 } else {
-                    scan.checks.push(check(SQL_ID, &endpoint, CheckStatus::Error,
-                        "Resposta incompleta ou erro HTTP; resultado inconclusivo.", None));
+                    scan.checks.push(check(
+                        SQL_ID,
+                        &endpoint,
+                        CheckStatus::Error,
+                        "Resposta incompleta ou erro HTTP; resultado inconclusivo.",
+                        None,
+                    ));
                 }
             }
         }
@@ -1561,10 +1611,21 @@ async fn injection_probes(
         let mut xss_target = endpoint.clone();
         xss_target.query_pairs_mut().clear().append_pair(&parameter.name, CANARY);
         if let Some(response) = send_scoped(
-            scan, client, cancel, XSS_ID, Method::GET, &xss_target, &endpoint, None,
-        ).await? {
+            scan,
+            client,
+            cancel,
+            XSS_ID,
+            Method::GET,
+            &xss_target,
+            &endpoint,
+            None,
+        )
+        .await?
+        {
             let status = response.status().as_u16();
-            if let Some(body) = read_for_check(scan, XSS_ID, &endpoint, response, BODY_LIMIT, cancel).await? {
+            if let Some(body) =
+                read_for_check(scan, XSS_ID, &endpoint, response, BODY_LIMIT, cancel).await?
+            {
                 let content = String::from_utf8_lossy(&body.bytes);
                 if content.contains(CANARY) {
                     let mut f = Finding::at(
@@ -1579,14 +1640,29 @@ async fn injection_probes(
                     f.confidence = Confidence::Tentative;
                     f.classification = "injection".into();
                     scan.findings.push(f.clone());
-                    scan.checks.push(check(XSS_ID, &endpoint, CheckStatus::Finding,
-                        "Marcador HTML inerte refletido sem escape; contexto precisa de validação manual.", Some(f)));
+                    scan.checks.push(check(
+                        XSS_ID,
+                        &endpoint,
+                        CheckStatus::Finding,
+                        "Marcador HTML inerte refletido sem escape; contexto precisa de validação manual.",
+                        Some(f),
+                    ));
                 } else if body.complete && (200..500).contains(&status) {
-                    scan.checks.push(check(XSS_ID, &endpoint, CheckStatus::Passed,
-                        "Marcador não foi refletido literalmente na resposta.", None));
+                    scan.checks.push(check(
+                        XSS_ID,
+                        &endpoint,
+                        CheckStatus::Passed,
+                        "Marcador não foi refletido literalmente na resposta.",
+                        None,
+                    ));
                 } else {
-                    scan.checks.push(check(XSS_ID, &endpoint, CheckStatus::Error,
-                        "Resposta incompleta ou erro HTTP; resultado inconclusivo.", None));
+                    scan.checks.push(check(
+                        XSS_ID,
+                        &endpoint,
+                        CheckStatus::Error,
+                        "Resposta incompleta ou erro HTTP; resultado inconclusivo.",
+                        None,
+                    ));
                 }
             }
         }
