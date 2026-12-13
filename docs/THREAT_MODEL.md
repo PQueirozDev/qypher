@@ -45,7 +45,8 @@ Ativos: máquina do auditor, banco local, histórico e relatórios. O frontend e
 - **OSV:** desligado por padrão. Com `--allow-osv`, sai só nome e versão de bibliotecas; DNS fixado e validado, timeouts e limite de 4 MiB, como no gate de código.
 - **Autorização:** a declaração (opção ou confirmação), o momento e o escopo vão para o relatório e para `autorizacoes.jsonl`; o registro não libera auditorias futuras. A redação oculta escopo e hosts externos.
 - **Triagem:** `triagem.json` guarda só prefixos de ID e a situação.
-- **Fora do escopo por decisão do dono:** testes de injeção (SQLi, XSS) não fazem parte desta versão.
+- **Sondas de injeção (SQLi/XSS):** somente até dois parâmetros GET não sensíveis já presentes no inventário. SQLi usa uma aspa isolada e só procura assinaturas de erro; XSS usa um marcador de elemento HTML customizado sem script, evento ou URL executável. Não há POST de formulário, brute force, bypass de autenticação, exploração de stored XSS, time-delay, UNION, leitura/alteração de dados ou execução de JavaScript. Achados são sinais tentativos e exigem validação manual em homologação.
+- **DoS/DDoS e carga:** não há gerador de tráfego, flood, concorrência distribuída ou tentativa de indisponibilizar o alvo. O motor apenas observa sinais já presentes de CDN/WAF/rate limit e reage a HTTP 429 reduzindo o ritmo. Resiliência a volumetria exige um teste de carga separado, agendado pelo dono em ambiente de homologação, com limites e monitoramento próprios.
 
 ## Exclusões deliberadas
 
