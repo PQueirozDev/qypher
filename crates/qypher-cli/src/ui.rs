@@ -741,7 +741,25 @@ pub fn finding(style: &Style, f: &Finding, icon: Option<String>) -> String {
         facts.push(f.status.label().into());
     }
     out.push_str(&style.dim(&style.wrap(&facts.join(&format!(" {} ", style.icons.bullet)), 2)));
-    if !f.evidence.is_empty() {
+    let secret_finding = matches!(
+        f.detector_id.as_str(),
+        "page.bundle-secret" | "exposure.source-map-secret"
+    );
+    let public_key_finding = f.detector_id == "page.public-key";
+    if secret_finding {
+        out.push_str(&style.bold(
+            "  [SEGREDO POTENCIAL LOCALIZADO — VALOR MASCARADO]\\n",
+        ));
+        out.push_str(&style.wrap(&printable(&f.evidence, 900), 2));
+        out.push_str(&style.dim(
+            "  A validade não foi testada. Se a credencial for real, revogue/rotacione e remova-a do build público.\\n",
+        ));
+    } else if public_key_finding {
+        out.push_str(&style.bold(
+            "  [CHAVE PÚBLICA IDENTIFICADA — NÃO É VAZAMENTO POR SI SÓ]\\n",
+        ));
+        out.push_str(&style.wrap(&printable(&f.evidence, 600), 2));
+    } else if !f.evidence.is_empty() {
         out.push_str(&style.wrap(&printable(&f.evidence, 300), 2));
     }
     out.push_str(&style.cyan(&style.wrap(
