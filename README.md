@@ -115,7 +115,7 @@ A análise é feita sobre a resposta real do site, dentro do escopo autorizado: 
 - **Testes ativos não destrutivos** (`--active`): reflexão de origem no CORS, métodos HTTP anunciados, TRACE, introspecção GraphQL e sondas limitadas de SQLi/XSS em até dois parâmetros GET não sensíveis já descobertos. SQLi envia apenas uma aspa isolada e procura mensagens de erro; XSS usa um marcador HTML customizado inerte, sem JavaScript. Esses sinais não comprovam exploração e exigem validação manual. O Qypher também observa cabeçalhos de CDN/WAF/rate limit e reduz o ritmo ao receber HTTP 429; não executa carga, flood ou DDoS.
 - **Código local** (`qypher source`): padrões perigosos, segredos no repositório e no que o build entrega ao navegador (`dist/`, `build/`, `out/`, `.next/static/`) e inventário de dependências com consulta OSV opcional, sem executar o código.
 
-Para evitar alarme falso, o Qypher não cobra SRI de serviços em que ele é impossível (Google Fonts, Stripe, Tag Manager…), não aponta `Server: Vercel` sem versão e ignora exemplos de documentação e placeholders de chave. Cada achado traz **evidência, impacto e correção**, com CWE e OWASP Top 10.
+Para evitar alarme falso, o Qypher não cobra SRI de serviços em que ele é impossível (Google Fonts, Stripe, Tag Manager…), não aponta `Server: Vercel` sem versão e ignora exemplos de documentação e placeholders de chave. Cada achado traz **evidência, impacto e correção**, com CWE e OWASP Top 10. No terminal e no relatório HTML, possíveis segredos aparecem destacados por tipo, arquivo e prévia mascarada; chaves públicas ficam separadas porque não são vazamentos por si só. O valor completo nunca é mostrado.
 
 ## No PowerShell
 
