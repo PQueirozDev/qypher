@@ -35,7 +35,8 @@ Opções de `scan`:
                                  source maps, robots/sitemap (até 200 requisições).
                                  Padrão: rápida (só a página e os cabeçalhos, 5 requisições).
   --active, --ativo              Testes ativos não destrutivos (CORS, métodos, TRACE, TLS,
-                                 introspecção GraphQL). Só valem com --deep.
+                                 GraphQL e sinais inertes de SQLi/XSS em até 2 parâmetros GET).
+                                 Só valem com --deep; não executa JavaScript nem altera dados.
   --allow-osv, --permitir-osv    Consulta a base pública OSV (api.osv.dev) com nome e versão
                                  das bibliotecas JS identificadas, para achar falhas
                                  conhecidas. Só nome e versão saem; exige --deep.
