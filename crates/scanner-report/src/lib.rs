@@ -169,9 +169,16 @@ fn redact_finding(f: &mut Finding) {
     // Em achados de chave/segredo, preserve apenas o caminho do arquivo (nunca query,
     // hostname ou credenciais). Isso permite ao responsável localizar o bundle no build.
     if is_key_or_secret_finding(f) {
-        let path = url::Url::parse(&f.location)
-            .map(|url| url.path().to_string())
-            .unwrap_or_else(|_| "[caminho indisponível]".into());
+        let without_scheme = f
+            .location
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(&f.location);
+        let path = without_scheme
+            .find('/')
+            .map(|start| &without_scheme[start..])
+            .unwrap_or("/");
+        let path = path.split(['?', '#']).next().unwrap_or("/");
         f.location = format!("[origem ocultada]{path}");
     } else {
         f.location = "[URL ocultada]".into();
