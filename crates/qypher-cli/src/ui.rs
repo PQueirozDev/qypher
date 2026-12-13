@@ -747,17 +747,13 @@ pub fn finding(style: &Style, f: &Finding, icon: Option<String>) -> String {
     );
     let public_key_finding = f.detector_id == "page.public-key";
     if secret_finding {
-        out.push_str(&style.bold(
-            "  [SEGREDO POTENCIAL LOCALIZADO — VALOR MASCARADO]\n",
-        ));
+        out.push_str(&style.bold("  [SEGREDO POTENCIAL LOCALIZADO — VALOR MASCARADO]\n"));
         out.push_str(&style.wrap(&printable(&f.evidence, 900), 2));
         out.push_str(&style.dim(
             "  A validade não foi testada. Se a credencial for real, revogue/rotacione e remova-a do build público.\n",
         ));
     } else if public_key_finding {
-        out.push_str(&style.bold(
-            "  [CHAVE PÚBLICA IDENTIFICADA — NÃO É VAZAMENTO POR SI SÓ]\n",
-        ));
+        out.push_str(&style.bold("  [CHAVE PÚBLICA IDENTIFICADA — NÃO É VAZAMENTO POR SI SÓ]\n"));
         out.push_str(&style.wrap(&printable(&f.evidence, 600), 2));
     } else if !f.evidence.is_empty() {
         out.push_str(&style.wrap(&printable(&f.evidence, 300), 2));
@@ -909,8 +905,7 @@ pub fn summary_with(style: &Style, scan: &Scan, ctx: &SummaryContext) -> String 
     let mut current: Option<u8> = None;
     for (n, f) in &open {
         let level = rank(&f.severity);
-        let compact =
-            level <= rank(&Severity::Info) && f.detector_id != "page.public-key";
+        let compact = level <= rank(&Severity::Info) && f.detector_id != "page.public-key";
         if current != Some(level) {
             current = Some(level);
             let total = open
