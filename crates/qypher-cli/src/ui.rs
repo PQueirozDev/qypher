@@ -909,7 +909,8 @@ pub fn summary_with(style: &Style, scan: &Scan, ctx: &SummaryContext) -> String 
     let mut current: Option<u8> = None;
     for (n, f) in &open {
         let level = rank(&f.severity);
-        let compact = level <= rank(&Severity::Info);
+        let compact =
+            level <= rank(&Severity::Info) && f.detector_id != "page.public-key";
         if current != Some(level) {
             current = Some(level);
             let total = open
