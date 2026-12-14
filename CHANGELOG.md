@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+
+- **`/atualizar` reabre sozinho:** na sessão interativa, depois de baixar, conferir e instalar a versão nova, o qypher reabre já atualizado, sem precisar fechar e abrir o terminal.
+
 ## 0.1.10
 
 - **`qypher derrube <URL>`:** atalho para a auditoria profunda com testes ativos (`scan --deep --active`). Não derruba o alvo e continua exigindo a declaração de autorização.
