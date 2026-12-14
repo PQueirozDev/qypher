@@ -209,17 +209,23 @@ fn replace(exe: &Path, new: &Path) -> std::io::Result<()> {
 }
 
 pub async fn run(check_only: bool) -> Result<i32, String> {
+    install(check_only).await.map(|_| 0)
+}
+
+/// Atualiza se houver versão nova. Devolve o caminho do executável trocado quando a
+/// troca aconteceu, para a sessão interativa reabrir já na versão nova.
+pub async fn install(check_only: bool) -> Result<Option<PathBuf>, String> {
     println!("Versão instalada: {CURRENT}");
     let tag = latest(Duration::from_secs(15)).await?;
     write_cache(&tag);
     if !is_newer(&tag) {
         println!("Você já está na versão mais recente.");
-        return Ok(0);
+        return Ok(None);
     }
     println!("Versão nova disponível: {tag}");
     if check_only {
         println!("Para atualizar: qypher atualizar");
-        return Ok(0);
+        return Ok(None);
     }
     let asset =
         asset().ok_or("Não há executável pronto para este sistema; compile a partir do código.")?;
@@ -274,7 +280,7 @@ pub async fn run(check_only: bool) -> Result<i32, String> {
         return Err(denied());
     }
     println!("Atualizado: {CURRENT} → {tag}. Novidades: {REPO}/tag/v{tag}");
-    Ok(0)
+    Ok(Some(exe))
 }
 
 #[cfg(test)]

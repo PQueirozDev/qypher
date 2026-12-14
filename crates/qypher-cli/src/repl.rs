@@ -1018,11 +1018,19 @@ async fn execute(line: &str, session: &mut Session, style: &Style) -> bool {
         "/prompt" => fix_prompt(&rest, style),
         "/historico" | "/histórico" | "/history" => history(&rest, style),
         "/diagnostico" | "/doctor" => run_argv(vec!["doctor".into()]).await,
-        "/atualizar" | "/update" => match crate::update::run(false).await {
-            Ok(_) => warn(
-                style,
-                "Se a versão mudou, feche e abra o qypher para usar a nova.",
-            ),
+        "/atualizar" | "/update" => match crate::update::install(false).await {
+            Ok(Some(exe)) => {
+                // Reabre a sessão já na versão nova; esta só espera e sai com o mesmo código.
+                println!("Reabrindo o qypher na versão nova…");
+                match std::process::Command::new(&exe).status() {
+                    Ok(status) => std::process::exit(status.code().unwrap_or(0)),
+                    Err(_) => warn(
+                        style,
+                        "Atualizado, mas não deu para reabrir sozinho. Feche e abra o qypher.",
+                    ),
+                }
+            }
+            Ok(None) => {}
             Err(e) => warn(style, &e),
         },
         other => warn(
