@@ -1,7 +1,10 @@
 # Changelog
 
-## Não lançado
+## 0.1.10
 
+- **`qypher derrube <URL>`:** atalho para a auditoria profunda com testes ativos (`scan --deep --active`). Não derruba o alvo e continua exigindo a declaração de autorização.
+- **Sinais de SQLi e XSS nos testes ativos:** em até dois parâmetros GET não sensíveis já descobertos, envia uma aspa isolada (procura mensagens de erro SQL) e um marcador HTML inerte (procura reflexão sem escape). Não executa JavaScript nem lê ou altera dados; o achado é um sinal a validar, não prova de exploração.
+- **Chaves e segredos em destaque:** no terminal e no relatório HTML, segredos potenciais aparecem em bloco próprio com o valor mascarado, e chaves públicas ficam separadas, sem serem tratadas como vazamento. No relatório com dados ocultos, o caminho do arquivo onde o segredo foi achado continua visível.
 - **Infraestrutura (detecção):** identifica a borda na frente do site — CDN/WAF (Cloudflare, CloudFront, Fastly, Sucuri, Imperva, Azure Front Door, Vercel, Netlify, Akamai) e rate limiting — pela presença de cabeçalhos de resposta, nunca pelo valor. É informativo e só leitura: não testa a proteção nem tenta alcançar a origem direto. O achado lembra de garantir que a origem só aceite tráfego da borda.
 
 ## 0.1.9
