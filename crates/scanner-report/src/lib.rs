@@ -711,4 +711,3 @@ mod key_redaction_tests {
         assert!(!finding.location.contains("cache="));
     }
 }
-
