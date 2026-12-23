@@ -18,7 +18,7 @@ url.workspace = true
 x509-parser = "0.18"
 # Só para identificar o motivo de uma falha de certificado (mesma versão usada pelo reqwest).
 rustls = { version = "0.23", default-features = false, features = ["std"] }
-hickory-resolver = { version = "0.25", default-features = false, features = ["tokio", "system-config"] }
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config"] }
 
 [dev-dependencies]
 

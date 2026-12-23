@@ -6,7 +6,7 @@
 //! Só rodam para domínios públicos; endereços IP, `localhost` e redes internas ficam de fora.
 //! Uma resposta incerta do DNS (tempo esgotado, servidor fora) nunca vira achado.
 use crate::page::{registrable, shared_hosting};
-use hickory_resolver::{name_server::TokioConnectionProvider, Resolver};
+use hickory_resolver::{proto::rr::RData, TokioResolver};
 use scanner_core::{CheckResult, CheckStatus, Finding, LogLevel, Scan, Severity};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -46,23 +46,29 @@ pub fn public_domain(host: &str) -> bool {
         .any(|suffix| host.ends_with(suffix))
 }
 
-fn resolver() -> Option<Resolver<TokioConnectionProvider>> {
-    let mut builder = Resolver::builder_tokio().ok()?;
+fn resolver() -> Option<TokioResolver> {
+    let mut builder = TokioResolver::builder_tokio().ok()?;
     let options = builder.options_mut();
     options.timeout = Duration::from_secs(3);
     options.attempts = 2;
-    Some(builder.build())
+    builder.build().ok()
 }
 
-async fn txt(resolver: &Resolver<TokioConnectionProvider>, name: &str) -> Answer {
+async fn txt(resolver: &TokioResolver, name: &str) -> Answer {
     match resolver.txt_lookup(name).await {
         Ok(lookup) => Answer::Found(
             lookup
+                .answers()
                 .iter()
-                .map(|txt| {
-                    txt.iter()
-                        .map(|part| String::from_utf8_lossy(part).into_owned())
-                        .collect::<String>()
+                .filter_map(|answer| match &answer.data {
+                    // Um apelido (CNAME) no caminho vem junto na resposta e não é texto.
+                    RData::TXT(txt) => Some(
+                        txt.txt_data
+                            .iter()
+                            .map(|part| String::from_utf8_lossy(part).into_owned())
+                            .collect::<String>(),
+                    ),
+                    _ => None,
                 })
                 .collect(),
         ),
@@ -306,7 +312,11 @@ pub async fn email(scan: &mut Scan, url: &Url, cancel: &CancellationToken) -> Re
         _ = cancel.cancelled() => return Err("cancelled".into()),
         r = lookups => r,
     };
-    let sends_mail = mx.as_ref().is_ok_and(|m| m.iter().next().is_some());
+    let sends_mail = mx.as_ref().is_ok_and(|m| {
+        m.answers()
+            .iter()
+            .any(|answer| matches!(answer.data, RData::MX(_)))
+    });
     let inconclusive = spf == Answer::Unknown || dmarc == Answer::Unknown;
     let findings = email_findings(&domain, &spf, &dmarc, sends_mail);
     scan.log(
@@ -540,5 +550,79 @@ mod tests {
         assert_eq!(registrable("a.b.up.railway.app"), "b.up.railway.app");
         assert!(shared_hosting("meu-site.netlify.app"));
         assert!(!shared_hosting("meusite.com.br"));
+    }
+
+    /// DNS mínimo em loopback: repete a pergunta e responde conforme o começo do nome.
+    async fn dns_server() -> u16 {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            while let Ok((_, from)) = socket.recv_from(&mut buf).await {
+                let mut end = 12;
+                while buf[end] != 0 {
+                    end += 1 + buf[end] as usize;
+                }
+                end += 5; // zero final, tipo e classe
+                let name = String::from_utf8_lossy(&buf[13..end]).into_owned();
+                let (code, records): (u8, Vec<(u8, &[u8])>) = if name.starts_with("texto") {
+                    // TXT em dois pedaços, que precisam ser juntados.
+                    (0, vec![(16, b"\x07v=spf1 \x04-all")])
+                } else if name.starts_with("apelido") {
+                    (0, vec![(5, b"\x05texto\0"), (16, b"\x04-all")])
+                } else if name.starts_with("vazio") {
+                    (0, vec![])
+                } else if name.starts_with("falha") {
+                    (2, vec![])
+                } else {
+                    (3, vec![])
+                };
+                let mut out = buf[..2].to_vec();
+                out.extend([0x81, 0x80 | code, 0, 1, 0, records.len() as u8, 0, 0, 0, 0]);
+                out.extend(&buf[12..end]);
+                for (kind, data) in records {
+                    if kind == 16 && name.starts_with("apelido") {
+                        out.extend(b"\x05texto\0");
+                    } else {
+                        out.extend([0xc0, 12]);
+                    }
+                    out.extend([0, kind, 0, 1, 0, 0, 0, 60, 0, data.len() as u8]);
+                    out.extend(data);
+                }
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn dns_answers_keep_missing_apart_from_unknown() {
+        use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig};
+        let mut udp = ConnectionConfig::udp();
+        udp.port = dns_server().await;
+        let server = NameServerConfig::new("127.0.0.1".parse().unwrap(), true, vec![udp]);
+        let mut builder = TokioResolver::builder_with_config(
+            ResolverConfig::from_parts(None, vec![], vec![server]),
+            Default::default(),
+        );
+        builder.options_mut().timeout = Duration::from_secs(1);
+        builder.options_mut().attempts = 1;
+        let resolver = builder.build().unwrap();
+        assert_eq!(txt(&resolver, "texto.").await, found("v=spf1 -all"));
+        assert_eq!(txt(&resolver, "apelido.").await, found("-all"));
+        assert_eq!(txt(&resolver, "vazio.").await, Answer::Missing);
+        assert_eq!(txt(&resolver, "sumiu.").await, Answer::Missing);
+        // Erro do servidor não prova que o registro falta.
+        assert_eq!(txt(&resolver, "falha.").await, Answer::Unknown);
+        // A base do achado de script abandonado: só NXDOMAIN conta como domínio inexistente.
+        let gone = resolver.lookup_ip("sumiu.").await.unwrap_err();
+        assert!(gone.is_nx_domain());
+        let empty = resolver.lookup_ip("vazio.").await.unwrap_err();
+        assert!(empty.is_no_records_found() && !empty.is_nx_domain());
+        assert!(!resolver
+            .lookup_ip("falha.")
+            .await
+            .unwrap_err()
+            .is_nx_domain());
     }
 }

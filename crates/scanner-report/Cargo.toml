@@ -8,5 +8,5 @@ license.workspace = true
 scanner-core = { path = "../scanner-core" }
 serde.workspace = true
 serde_json.workspace = true
-lopdf = "0.38"
+lopdf = "0.42"
 
