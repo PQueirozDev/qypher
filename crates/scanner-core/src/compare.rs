@@ -57,6 +57,13 @@ pub fn compare(before: &Scan, after: &Scan) -> Result<Comparison, String> {
                                 && ran(c)
                                 && before.engine_version == after.engine_version
                         }
+                        // Melhorias da página inicial têm um único check. Link quebrado fica de
+                        // fora: o rastreamento pode não ter chegado ao mesmo link.
+                        id if id.starts_with("quality.") && id != "quality.broken-link" => {
+                            c.detector_id == "quality.page"
+                                && ran(c)
+                                && before.engine_version == after.engine_version
+                        }
                         // Sem source map exposto, o segredo que estava nele não está mais.
                         "exposure.source-map-secret" => {
                             c.detector_id == "exposure.source-map"

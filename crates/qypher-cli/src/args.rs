@@ -7,10 +7,12 @@ Qypher — auditoria de segurança de sites pelo terminal, local e sem conta.
 
 Uso:
   qypher                           Sessão interativa: cole um endereço ou use comandos /
-  qypher scan <URL> [opções]       Auditoria web do site (somente com autorização)
+  qypher auditar <SITE> [opções]   Auditoria completa: tudo o que o Qypher sabe verificar;
+                                   no fim, oferece um PDF para enviar ao cliente
+  qypher scan <URL> [opções]       Auditoria rápida, ou só com as partes que você escolher
   qypher derrube <URL> [opções]    Atalho: auditoria profunda + testes ativos não destrutivos
   qypher source <PASTA> [opções]   Gate pré-deploy do código local (leitura apenas)
-  qypher view <RELATÓRIO.json>     Mostra um relatório salvo; --html/--pdf/--sarif convertem
+  qypher view <RELATÓRIO.json>     Mostra um relatório salvo; --html/--pdf/--cliente/--sarif convertem
   qypher diff <ANTES.json> <DEPOIS.json>
                                    O que é novo, resolvido e ainda presente (--json <ARQ|->)
   qypher history [--clear]         Auditorias salvas neste computador (--clear apaga)
@@ -24,11 +26,14 @@ Uso:
   qypher version                   Versão do motor
   qypher help                      Esta ajuda
 
-Em português: auditar, derrube, codigo, ver, comparar, historico, atualizar, diagnostico, ajuda.
+Em português: codigo, ver, comparar, historico, atualizar, diagnostico, ajuda.
 O comando derrube NÃO derruba o alvo: reúne verificações profundas e sondas seguras.
 Aviso de versão nova: uma consulta por dia ao GitHub; QYPHER_NO_UPDATE_CHECK=1 desliga.
 
-Opções de `scan`:
+`auditar` equivale a `scan --deep --active --allow-osv --max-requests 250` e aceita as opções
+abaixo. Também precisa da sua autorização, não altera dados do site e não faz força bruta.
+
+Opções de `auditar` e `scan`:
   --authorized, --autorizado     Confirma que você tem autorização para auditar o alvo.
                                  Sem ela, o terminal pergunta; fora de um terminal (CI), recusa.
   --deep, --profundo             Varredura profunda: arquivos expostos, HTML, bundles JS,
@@ -53,7 +58,11 @@ Opções de `scan`:
   --timeout <SEGUNDOS>           Tempo limite por requisição (2–30, padrão 10).
   --json <ARQUIVO|->             Relatório JSON (`-` escreve no stdout).
   --html <ARQUIVO>               Relatório HTML.
-  --pdf <ARQUIVO>                Relatório PDF.
+  --pdf <ARQUIVO>                Relatório PDF técnico.
+  --cliente, --client-pdf <ARQUIVO>
+                                 PDF para o cliente: o que melhorar, em linguagem comum.
+                                 Mostra o endereço do site; chaves saem mascaradas.
+  --por, --by <NOME>             Quem assina o PDF do cliente (nome, empresa ou contato).
   --sarif <ARQUIVO>              SARIF 2.1.0 (CI / GitHub code scanning).
   --no-redact, --sem-ocultar     Mantém URLs nos relatórios (padrão: ocultadas).
   --no-history, --sem-historico  Não guarda esta auditoria no histórico local. O histórico
@@ -86,6 +95,9 @@ Códigos de saída:
 
 Nenhum resultado garante segurança. Use só em sistemas que você pode auditar.";
 
+/// Orçamento da auditoria completa: o teto aceito por `ScanConfig::validate`.
+const FULL_REQUESTS: u16 = 250;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailOn {
     High,
@@ -110,6 +122,12 @@ pub struct ScanArgs {
     pub html: Option<PathBuf>,
     pub pdf: Option<PathBuf>,
     pub sarif: Option<PathBuf>,
+    /// PDF em linguagem comum, para enviar ao cliente.
+    pub client: Option<PathBuf>,
+    /// Assinatura do PDF do cliente.
+    pub by: Option<String>,
+    /// No fim, num terminal, pergunta se deve gerar o PDF do cliente (`auditar`).
+    pub offer_client: bool,
     pub no_redact: bool,
     /// Não grava a auditoria no histórico local.
     pub no_history: bool,
@@ -134,6 +152,8 @@ pub struct ViewArgs {
     pub html: Option<PathBuf>,
     pub pdf: Option<PathBuf>,
     pub sarif: Option<PathBuf>,
+    pub client: Option<PathBuf>,
+    pub by: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -212,7 +232,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     match command.as_str() {
         "help" | "ajuda" => Ok(Command::Help),
         "version" | "versao" | "versão" | "--version" | "-V" => Ok(Command::Version),
-        "scan" | "auditar" => parse_scan(args).map(Command::Scan),
+        "scan" => parse_scan(args).map(Command::Scan),
+        "auditar" | "audit" => parse_audit(args).map(Command::Scan),
         "derrube" => parse_derrube(args).map(Command::Scan),
         "source" | "codigo" | "código" => parse_source(args).map(Command::Source),
         "view" | "ver" => parse_view(args).map(Command::View),
@@ -248,6 +269,24 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }
 }
 
+/// Auditoria completa: liga tudo o que não altera o site, com o maior orçamento permitido.
+/// A autorização continua obrigatória e nunca é presumida.
+fn parse_audit(args: impl Iterator<Item = String>) -> Result<ScanArgs, String> {
+    let mut expanded: Vec<String> = ["--deep", "--active", "--allow-osv"]
+        .map(String::from)
+        .into();
+    expanded.extend(args);
+    let mut parsed = parse_web(expanded.into_iter(), true).map_err(|e| {
+        e.replace(
+            "qypher scan https://seu-site.com --authorized",
+            "qypher auditar seu-site.com",
+        )
+    })?;
+    parsed.max_requests.get_or_insert(FULL_REQUESTS);
+    parsed.offer_client = true;
+    Ok(parsed)
+}
+
 /// Atalho único para a auditoria profunda: mantém autorização explícita e limites existentes.
 fn parse_derrube(args: impl Iterator<Item = String>) -> Result<ScanArgs, String> {
     let mut expanded = vec!["--deep".to_string(), "--active".to_string()];
@@ -255,7 +294,13 @@ fn parse_derrube(args: impl Iterator<Item = String>) -> Result<ScanArgs, String>
     parse_scan(expanded.into_iter())
 }
 
-fn parse_scan(mut args: impl Iterator<Item = String>) -> Result<ScanArgs, String> {
+fn parse_scan(args: impl Iterator<Item = String>) -> Result<ScanArgs, String> {
+    parse_web(args, false)
+}
+
+/// `offer`: o comando pergunta no fim se deve gerar o PDF do cliente, então a assinatura vale
+/// mesmo sem `--cliente`.
+fn parse_web(mut args: impl Iterator<Item = String>, offer: bool) -> Result<ScanArgs, String> {
     let mut parsed = ScanArgs::default();
     let mut url = None;
     while let Some(arg) = args.next() {
@@ -294,6 +339,10 @@ fn parse_scan(mut args: impl Iterator<Item = String>) -> Result<ScanArgs, String
             "--html" => set(&mut parsed.html, value(&mut args, flag)?.into(), flag)?,
             "--pdf" => set(&mut parsed.pdf, value(&mut args, flag)?.into(), flag)?,
             "--sarif" => set(&mut parsed.sarif, value(&mut args, flag)?.into(), flag)?,
+            "--cliente" | "--client-pdf" => {
+                set(&mut parsed.client, value(&mut args, flag)?.into(), flag)?
+            }
+            "--por" | "--by" => set(&mut parsed.by, value(&mut args, flag)?, flag)?,
             "--fail-on" | "--falhar-em" => {
                 let level = match value(&mut args, flag)?.to_ascii_lowercase().as_str() {
                     "high" | "alta" => FailOn::High,
@@ -328,7 +377,11 @@ fn parse_scan(mut args: impl Iterator<Item = String>) -> Result<ScanArgs, String
             "--active só vale com --deep (testes ativos fazem parte da varredura profunda).".into(),
         );
     }
+    if parsed.by.is_some() && parsed.client.is_none() && !offer {
+        return Err("--por só vale com --cliente (é a assinatura desse PDF).".into());
+    }
     let outputs = [
+        parsed.client.as_deref(),
         parsed.html.as_deref(),
         parsed.pdf.as_deref(),
         parsed.sarif.as_deref(),
@@ -358,6 +411,10 @@ fn parse_view(mut args: impl Iterator<Item = String>) -> Result<ViewArgs, String
             "--html" => set(&mut parsed.html, value(&mut args, flag)?.into(), flag)?,
             "--pdf" => set(&mut parsed.pdf, value(&mut args, flag)?.into(), flag)?,
             "--sarif" => set(&mut parsed.sarif, value(&mut args, flag)?.into(), flag)?,
+            "--cliente" | "--client-pdf" => {
+                set(&mut parsed.client, value(&mut args, flag)?.into(), flag)?
+            }
+            "--por" | "--by" => set(&mut parsed.by, value(&mut args, flag)?, flag)?,
             _ if flag.starts_with('-') => {
                 return Err(format!("Opção desconhecida: {flag}. Use `qypher help`."))
             }
@@ -365,6 +422,9 @@ fn parse_view(mut args: impl Iterator<Item = String>) -> Result<ViewArgs, String
         }
     }
     parsed.path = path.ok_or("Informe o relatório: qypher view relatorio.json")?;
+    if parsed.by.is_some() && parsed.client.is_none() {
+        return Err("--por só vale com --cliente (é a assinatura desse PDF).".into());
+    }
     Ok(parsed)
 }
 
@@ -506,6 +566,37 @@ mod tests {
     fn run(args: &[&str]) -> Result<Command, String> {
         parse(args.iter().map(|a| a.to_string()))
     }
+    #[test]
+    fn auditar_runs_everything_without_presuming_authorization() {
+        let Command::Scan(a) = run(&["auditar", "meusite.com.br"]).unwrap() else {
+            panic!("auditar deve mapear para scan");
+        };
+        assert!(a.deep && a.active && a.allow_osv && a.offer_client);
+        assert_eq!(a.max_requests, Some(250));
+        assert!(!a.authorized && !a.private);
+        let Command::Scan(a) =
+            run(&["auditar", "a.com", "--max-requests", "60", "--por", "Ana"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(a.max_requests, Some(60));
+        assert_eq!(a.by.as_deref(), Some("Ana"));
+        assert!(run(&["auditar"]).unwrap_err().contains("qypher auditar"));
+        // `scan` continua rápida.
+        let Command::Scan(a) = run(&["scan", "a.com"]).unwrap() else {
+            panic!()
+        };
+        assert!(!a.deep && !a.active && !a.allow_osv && !a.offer_client);
+    }
+
+    #[test]
+    fn client_pdf_options_are_checked() {
+        assert!(run(&["scan", "a.com", "--por", "Ana"]).is_err());
+        assert!(run(&["scan", "a.com", "--cliente", "r.pdf", "--pdf", "r.pdf"]).is_err());
+        assert!(run(&["view", "r.json", "--cliente", "c.pdf", "--por", "Ana"]).is_ok());
+        assert!(run(&["view", "r.json", "--por", "Ana"]).is_err());
+    }
+
     #[test]
     fn derrube_is_a_deep_active_audit_without_bypassing_authorization() {
         let Command::Scan(a) = run(&["derrube", "https://a.com"]).unwrap() else {

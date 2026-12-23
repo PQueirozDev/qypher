@@ -138,6 +138,73 @@ fn scans_writes_reports_and_maps_exit_codes() {
 }
 
 #[test]
+fn auditar_runs_the_full_audit_and_writes_the_client_pdf() {
+    let url = server();
+    let dir = std::env::temp_dir().join(format!("qypher-cliente-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let pdf = dir.join("cliente.pdf");
+    let json = dir.join("r.json");
+    let denied = qypher(&["auditar", &url, "--private"]);
+    assert_eq!(
+        denied.status.code(),
+        Some(1),
+        "autorização nunca é presumida"
+    );
+    let ok = qypher(&[
+        "auditar",
+        &url,
+        "--authorized",
+        "--private",
+        "--cliente",
+        pdf.to_str().unwrap(),
+        "--por",
+        "Estúdio Exemplo",
+        "--json",
+        json.to_str().unwrap(),
+        "--fail-on",
+        "none",
+    ]);
+    assert_eq!(ok.status.code(), Some(0), "{}", stderr(&ok));
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    let config = &report["scan"]["config"];
+    assert_eq!(config["discovery"], true);
+    assert_eq!(config["activeChecks"], true);
+    assert_eq!(config["allowOsv"], true);
+    assert_eq!(config["maxRequests"], 250);
+    let improvements = report["scan"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["category"] == "Qualidade")
+        .count();
+    assert!(
+        improvements > 0,
+        "a página de teste não tem descrição nem viewport"
+    );
+    let first = std::fs::read(&pdf).unwrap();
+    assert!(first.starts_with(b"%PDF"));
+    // O mesmo PDF sai depois, de um relatório salvo; e nunca por cima de outro arquivo.
+    let again = qypher(&[
+        "view",
+        json.to_str().unwrap(),
+        "--cliente",
+        pdf.to_str().unwrap(),
+    ]);
+    assert_eq!(again.status.code(), Some(1));
+    assert_eq!(std::fs::read(&pdf).unwrap(), first);
+    let later = dir.join("depois.pdf");
+    let view = qypher(&[
+        "view",
+        json.to_str().unwrap(),
+        "--cliente",
+        later.to_str().unwrap(),
+    ]);
+    assert_eq!(view.status.code(), Some(0), "{}", stderr(&view));
+    assert!(later.is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn help_and_version() {
     let help = qypher(&["help"]);
     assert_eq!(help.status.code(), Some(0));

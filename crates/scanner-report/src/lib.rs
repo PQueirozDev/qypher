@@ -1,3 +1,4 @@
+mod client;
 mod pdf;
 mod sarif;
 use scanner_core::*;
@@ -463,6 +464,16 @@ pub fn pdf(report: &Report) -> Result<Vec<u8>, String> {
     pdf::render(report)
 }
 /// SARIF 2.1.0 (CI e GitHub code scanning). Use com `build(.., redact = true)` para compartilhar.
+/// PDF curto para o cliente final, em linguagem comum. Mostra o endereço do site (é do próprio
+/// cliente), mas nunca amostras, valores de segredos ou query strings.
+pub fn client_pdf(
+    project: &Project,
+    scan: &Scan,
+    prepared_by: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    client::render(project, scan, prepared_by)
+}
+
 pub fn sarif(report: &Report) -> Result<Vec<u8>, String> {
     sarif::render(report)
 }

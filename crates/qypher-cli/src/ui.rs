@@ -216,7 +216,8 @@ impl Style {
             Severity::High => ("1;30;41", "ALTA"),
             Severity::Medium => ("1;30;43", "MÉDIA"),
             Severity::Low => ("1;30;46", "BAIXA"),
-            Severity::Info | Severity::Unrated => ("30;47", "INFO"),
+            Severity::Info => ("30;47", "INFO"),
+            Severity::Unrated => ("30;47", "MELHORIA"),
         };
         if self.color {
             self.paint(code, &format!(" {label} "))
@@ -435,7 +436,8 @@ pub fn severity_name(severity: &Severity) -> &'static str {
         Severity::High => "alta",
         Severity::Medium => "média",
         Severity::Low => "baixa",
-        Severity::Info | Severity::Unrated => "info",
+        Severity::Info => "info",
+        Severity::Unrated => "melhoria",
     }
 }
 
@@ -446,7 +448,7 @@ fn severity_title(severity: &Severity) -> &'static str {
         Severity::Medium => "MÉDIA",
         Severity::Low => "BAIXA",
         Severity::Info => "INFORMATIVO",
-        Severity::Unrated => "SEM CLASSIFICAÇÃO",
+        Severity::Unrated => "MELHORIA",
     }
 }
 
@@ -914,8 +916,8 @@ pub fn summary_with(style: &Style, scan: &Scan, ctx: &SummaryContext) -> String 
                 .count();
             out.push('\n');
             let count = ui_count(total);
-            // Largura do selo ("[INFO]" para informativos e sem classificação).
-            let label = if compact {
+            // Largura do selo ("[INFO]" para informativos).
+            let label = if f.severity == Severity::Info {
                 "INFO"
             } else {
                 severity_title(&f.severity)
@@ -1009,6 +1011,16 @@ pub fn summary_with(style: &Style, scan: &Scan, ctx: &SummaryContext) -> String 
         style.severity_count(count(Severity::Low), &Severity::Low),
         style.severity_count(count(Severity::Info), &Severity::Info),
     ));
+    let improvements = count(Severity::Unrated);
+    if improvements > 0 {
+        out.push_str(&style.dim(&style.wrap(
+            &format!(
+                "Mais {} de busca, celular e acessibilidade, fora do índice de segurança.",
+                plural(improvements, "melhoria", "melhorias")
+            ),
+            0,
+        )));
+    }
     if let Some(since) = ctx.since {
         let b = icons.bullet;
         let new = plural(since.new, "novo", "novos");
@@ -1058,6 +1070,19 @@ pub fn summary_with(style: &Style, scan: &Scan, ctx: &SummaryContext) -> String 
 
 /// Pergunta de autorização em terminal interativo. Qualquer resposta que não seja um "sim"
 /// explícito recusa.
+/// Lê uma linha no terminal. `None` fora de um terminal.
+pub fn ask(question: &str) -> Option<String> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !Stream::Err.is_terminal() {
+        return None;
+    }
+    eprint!("  {question} ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).ok()?;
+    Some(answer.trim().to_string())
+}
+
 pub fn confirm(question: &str) -> bool {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !Stream::Err.is_terminal() {

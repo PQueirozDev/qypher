@@ -555,6 +555,7 @@ pub(crate) async fn crawl(
     enqueue(&mut queue, &first.links, 1);
     let mut fetched = 0usize;
     let mut scripts = vec![];
+    let mut broken = vec![];
     while let Some((target, depth)) = queue.pop_front() {
         if fetched >= budget {
             break;
@@ -565,6 +566,9 @@ pub(crate) async fn crawl(
         else {
             continue;
         };
+        if matches!(response.status().as_u16(), 404 | 410) {
+            broken.push(target.path().to_string());
+        }
         // Cookies que nascem em outras páginas (login, área logada) também são avaliados.
         let (headers, mut cookies) = crate::header_facts(response.headers());
         cookies.retain(|c| known_cookies.insert(c.name.clone()));
@@ -613,9 +617,21 @@ pub(crate) async fn crawl(
                 scan.findings.push(finding);
             }
         }
+        for finding in crate::quality::page(&body, &target) {
+            // Um achado por tipo de melhoria: o mesmo modelo de página repete o problema.
+            if !scan
+                .findings
+                .iter()
+                .any(|f| f.detector_id == finding.detector_id)
+            {
+                scan.findings.push(finding);
+            }
+        }
         scripts.extend(page::same_origin_scripts(&body, &target));
         enqueue(&mut queue, &found.links, depth + 1);
     }
+    scan.findings
+        .extend(crate::quality::broken_links(start, &broken));
     if let Some(f) = credentials_in_url(&scan.inventory) {
         scan.findings.push(f);
     }

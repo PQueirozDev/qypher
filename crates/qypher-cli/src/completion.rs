@@ -6,7 +6,11 @@
 
 /// (subcomando, descrição)
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("scan", "Auditoria web do site (somente com autorização)"),
+    (
+        "auditar",
+        "Auditoria completa do site, com PDF para o cliente no fim",
+    ),
+    ("scan", "Auditoria rápida, ou só com as partes escolhidas"),
     ("source", "Gate pré-deploy do código local (leitura apenas)"),
     ("view", "Mostra ou converte um relatório JSON salvo"),
     (
@@ -75,7 +79,9 @@ pub const SCAN_FLAGS: &[(&str, bool, &str)] = &[
     ),
     ("--json", true, "Relatório JSON (- escreve no stdout)"),
     ("--html", true, "Relatório HTML"),
-    ("--pdf", true, "Relatório PDF"),
+    ("--pdf", true, "Relatório PDF técnico"),
+    ("--cliente", true, "PDF para o cliente, em linguagem comum"),
+    ("--por", true, "Quem assina o PDF do cliente"),
     ("--sarif", true, "Relatório SARIF 2.1.0"),
     ("--no-redact", false, "Mantém URLs nos relatórios"),
     (
@@ -106,7 +112,9 @@ pub const SOURCE_FLAGS: &[(&str, bool, &str)] = &[
 
 pub const VIEW_FLAGS: &[(&str, bool, &str)] = &[
     ("--html", true, "Converte para HTML"),
-    ("--pdf", true, "Converte para PDF"),
+    ("--pdf", true, "Converte para PDF técnico"),
+    ("--cliente", true, "Gera o PDF para o cliente"),
+    ("--por", true, "Quem assina o PDF do cliente"),
     ("--sarif", true, "Converte para SARIF 2.1.0"),
 ];
 
@@ -279,6 +287,7 @@ mod tests {
                 "--active" | "--allow-host" => argv.push("--deep".into()),
                 // Em `scan` o OSV vem dos bundles (varredura profunda); em `source`, não.
                 "--allow-osv" if command == "scan" => argv.push("--deep".into()),
+                "--por" => argv.extend(["--cliente".into(), "c.pdf".into()]),
                 _ => {}
             }
             argv.push(flag.to_string());
@@ -305,12 +314,13 @@ mod tests {
     #[test]
     fn every_completed_flag_is_accepted() {
         accepts("scan", &["https://a.com"], SCAN_FLAGS);
+        accepts("auditar", &["a.com"], SCAN_FLAGS);
         accepts("source", &["."], SOURCE_FLAGS);
         accepts("view", &["a.json"], VIEW_FLAGS);
         accepts("diff", &["a.json", "b.json"], DIFF_FLAGS);
         for (command, _) in COMMANDS {
             let argv = match *command {
-                "scan" => vec!["scan".into(), "a.com".into()],
+                "scan" | "auditar" => vec![command.to_string(), "a.com".into()],
                 "source" => vec!["source".into(), ".".into()],
                 "view" => vec!["view".into(), "a.json".into()],
                 "diff" => vec!["diff".into(), "a.json".into(), "b.json".into()],

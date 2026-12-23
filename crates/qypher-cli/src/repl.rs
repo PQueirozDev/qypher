@@ -29,8 +29,8 @@ pub struct Last {
 }
 
 pub static LAST: Mutex<Option<Last>> = Mutex::new(None);
-/// Último relatório HTML salvo, para `/abrir`.
-pub static LAST_HTML: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Último relatório HTML ou PDF do cliente salvo, para `/abrir`.
+pub static LAST_REPORT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn available() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
@@ -46,7 +46,7 @@ const SLASH: &[Slash] = &[
     Slash {
         name: "/auditar",
         usage: "<site> [opções]",
-        about: "Audita o site no modo da sessão (aceita as opções do `qypher scan`)",
+        about: "Auditoria completa do site; no fim, oferece o PDF para o cliente",
     },
     Slash {
         name: "/profunda",
@@ -55,7 +55,7 @@ const SLASH: &[Slash] = &[
     },
     Slash {
         name: "/modo",
-        usage: "rápida | profunda | ativa",
+        usage: "rápida | profunda | ativa | completa",
         about: "Modo usado quando você cola só o endereço",
     },
     Slash {
@@ -84,9 +84,14 @@ const SLASH: &[Slash] = &[
         about: "Salva a última auditoria",
     },
     Slash {
+        name: "/cliente",
+        usage: "[arquivo.pdf]",
+        about: "PDF da última auditoria para enviar ao cliente, em linguagem comum",
+    },
+    Slash {
         name: "/abrir",
         usage: "",
-        about: "Abre o último relatório HTML no navegador",
+        about: "Abre o último relatório HTML ou PDF do cliente",
     },
     Slash {
         name: "/prompt",
@@ -145,6 +150,8 @@ enum Mode {
     Quick,
     Deep,
     Active,
+    /// Tudo: profunda, testes ativos, OSV e o maior orçamento.
+    Full,
 }
 
 impl Mode {
@@ -153,6 +160,7 @@ impl Mode {
             Mode::Quick => "rápida",
             Mode::Deep => "profunda",
             Mode::Active => "profunda + ativos",
+            Mode::Full => "completa",
         }
     }
     /// ` rápida ` em selo colorido (verde, dourado, laranja).
@@ -164,7 +172,7 @@ impl Mode {
         match self {
             Mode::Quick => style.green(&style.bold(&label)),
             Mode::Deep => style.accent(&style.bold(&label)),
-            Mode::Active => style.yellow(&style.bold(&label)),
+            Mode::Active | Mode::Full => style.yellow(&style.bold(&label)),
         }
     }
 }
@@ -506,6 +514,11 @@ fn looks_like_target(text: &str) -> bool {
 
 /// Nome de arquivo que ainda não existe: `qypher-site.com-20261210-1940.html`.
 pub fn fresh_name(host: &str, extension: &str) -> PathBuf {
+    fresh_file("qypher", host, extension)
+}
+
+/// O mesmo, com outro começo de nome.
+pub fn fresh_file(prefix: &str, host: &str, extension: &str) -> PathBuf {
     let safe: String = host
         .chars()
         .map(|c| {
@@ -517,7 +530,7 @@ pub fn fresh_name(host: &str, extension: &str) -> PathBuf {
         })
         .collect();
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M");
-    let base = format!("qypher-{safe}-{stamp}");
+    let base = format!("{prefix}-{safe}-{stamp}");
     let mut candidate = PathBuf::from(format!("{base}.{extension}"));
     let mut n = 2;
     while std::fs::symlink_metadata(&candidate).is_ok() {
@@ -619,15 +632,16 @@ fn welcome(style: &Style) -> String {
     );
     out.push('\n');
     out.push_str(&format!(" {}\n", style.bold("Para começar")));
-    let tips: [(&str, &str); 3] = [
+    let tips: [(&str, &str); 4] = [
         (
             "meusite.com.br",
             "cole o endereço para uma auditoria rápida",
         ),
         (
-            "/profunda meusite.com.br",
-            "procura arquivos expostos, segredos em bundles e source maps",
+            "/auditar meusite.com.br",
+            "auditoria completa: arquivos expostos, chaves vazadas, melhorias",
         ),
+        ("/cliente", "gera o PDF para enviar ao cliente"),
         (
             "/achados  /detalhe 1",
             "mostram o resultado · /relatorio html salva",
@@ -921,8 +935,12 @@ async fn execute(line: &str, session: &mut Session, style: &Style) -> bool {
             return audit(words, session, style, session.mode).await;
         }
         if args::parse(words.clone()).is_ok() && first != "help" && first != "ajuda" {
-            if matches!(first.as_str(), "scan" | "auditar") {
-                return audit(words[1..].to_vec(), session, style, Mode::Quick).await;
+            match first.as_str() {
+                "scan" => return audit(words[1..].to_vec(), session, style, Mode::Quick).await,
+                "auditar" | "audit" => {
+                    return audit(words[1..].to_vec(), session, style, Mode::Full).await
+                }
+                _ => {}
             }
             if let Ok(command) = args::parse(words) {
                 crate::run(command).await;
@@ -951,13 +969,19 @@ async fn execute(line: &str, session: &mut Session, style: &Style) -> bool {
                 cursor::MoveTo(0, 0)
             );
         }
-        "/auditar" | "/scan" => return audit(rest, session, style, session.mode).await,
+        "/auditar" | "/audit" => return audit(rest, session, style, Mode::Full).await,
+        "/scan" => return audit(rest, session, style, session.mode).await,
+        "/cliente" | "/client" => client_pdf(rest, style),
         "/profunda" | "/deep" => return audit(rest, session, style, Mode::Deep).await,
         "/modo" | "/mode" => match rest.first().map(|m| fold(m)).as_deref() {
             Some("rapida" | "quick") => session.mode = Mode::Quick,
             Some("profunda" | "deep") => session.mode = Mode::Deep,
             Some("ativa" | "ativo" | "active") => session.mode = Mode::Active,
-            _ => warn(style, "Use /modo rápida, /modo profunda ou /modo ativa."),
+            Some("completa" | "full") => session.mode = Mode::Full,
+            _ => warn(
+                style,
+                "Use /modo rápida, /modo profunda, /modo ativa ou /modo completa.",
+            ),
         },
         "/achados" | "/findings" => findings(style, &rest.join(" ")),
         "/triagem" | "/triage" => triage(style, &rest),
@@ -988,7 +1012,7 @@ async fn execute(line: &str, session: &mut Session, style: &Style) -> bool {
         }
         "/relatorio" | "/report" => report(rest, style),
         "/abrir" | "/open" => {
-            let path = LAST_HTML.lock().unwrap().clone();
+            let path = LAST_REPORT.lock().unwrap().clone();
             match path {
                 Some(p) if p.is_file() => {
                     if open(&p) {
@@ -999,7 +1023,7 @@ async fn execute(line: &str, session: &mut Session, style: &Style) -> bool {
                 }
                 _ => warn(
                     style,
-                    "Nenhum relatório HTML ainda. Salve um com /relatorio html.",
+                    "Nenhum relatório ainda. Salve um com /relatorio html ou /cliente.",
                 ),
             }
         }
@@ -1080,7 +1104,9 @@ async fn audit(mut rest: Vec<String>, session: &mut Session, style: &Style, mode
         }
     };
     let has = |rest: &[String], flags: &[&str]| rest.iter().any(|w| flags.contains(&w.as_str()));
-    if mode != Mode::Quick && !has(&rest, &["--deep", "--profundo"]) {
+    // `auditar` já liga tudo sozinho (`args::parse_audit`).
+    let full = mode == Mode::Full;
+    if matches!(mode, Mode::Deep | Mode::Active) && !has(&rest, &["--deep", "--profundo"]) {
         rest.push("--deep".into());
     }
     if mode == Mode::Active && !has(&rest, &["--active", "--ativo"]) {
@@ -1114,7 +1140,8 @@ async fn audit(mut rest: Vec<String>, session: &mut Session, style: &Style, mode
     if !has(&rest, &["--fail-on", "--falhar-em"]) {
         rest.extend(["--fail-on".into(), "none".into()]);
     }
-    let argv = [vec!["scan".to_string()], rest].concat();
+    let command = if full { "auditar" } else { "scan" };
+    let argv = [vec![command.to_string()], rest].concat();
     match args::parse(argv) {
         Ok(command @ Command::Scan(_)) => {
             crate::run(command).await;
@@ -1260,6 +1287,29 @@ fn findings(style: &Style, filter: &str) {
     );
 }
 
+/// `/cliente [arquivo]`: o PDF em linguagem comum da última auditoria.
+fn client_pdf(rest: Vec<String>, style: &Style) {
+    let last = LAST.lock().unwrap();
+    let Some(last) = last.as_ref() else {
+        warn(
+            style,
+            "Nenhuma auditoria nesta sessão ainda. Use /auditar ou abra uma do /historico.",
+        );
+        return;
+    };
+    let path = rest.first().map(PathBuf::from);
+    match crate::client::ask_and_save(&last.project, &last.scan, path, None) {
+        Ok(path) => {
+            done(
+                style,
+                &format!("PDF do cliente salvo em {}", crate::client::shown(&path)),
+            );
+            println!("{}", style.dim("  /abrir mostra o arquivo"));
+        }
+        Err(e) => warn(style, &e),
+    }
+}
+
 fn report(rest: Vec<String>, style: &Style) {
     let last = LAST.lock().unwrap();
     let Some(last) = last.as_ref() else {
@@ -1303,7 +1353,7 @@ fn report(rest: Vec<String>, style: &Style) {
         Ok(()) => {
             done(style, &format!("Relatório salvo em {}", path.display()));
             if extension == "html" {
-                *LAST_HTML.lock().unwrap() = Some(path);
+                *LAST_REPORT.lock().unwrap() = Some(path);
                 println!("{}", style.dim("  /abrir mostra no navegador"));
             }
         }

@@ -66,7 +66,7 @@
 
     <main id="conteudo" tabindex="-1">
       <article class="container page">
-        <p class="eyebrow">Atualizada em 10 de dezembro de 2026</p>
+        <p class="eyebrow">Atualizada em 22 de dezembro de 2026</p>
         <h1>Política de privacidade</h1>
         <p class="lead">
           O Qypher é um programa de terminal que roda no seu computador. Ele não tem conta,
@@ -89,8 +89,9 @@
             endereço com <code>--permitir-host</code>.
           </li>
           <li>
-            O serviço OSV (api.osv.dev), só no comando <code>qypher source</code> com
-            <code>--allow-osv</code>: vão nomes e versões de pacotes, nunca código.
+            O serviço OSV (api.osv.dev), na auditoria completa (<code>qypher auditar</code>) e
+            quando você usa <code>--allow-osv</code>: vão nomes e versões de bibliotecas, nunca
+            código nem o endereço do site.
           </li>
         </ul>
 
@@ -101,6 +102,10 @@
             no Windows, <code>~/Library/Application Support/qypher/historico</code> no macOS e
             <code>~/.local/share/qypher/historico</code> no Linux. Desligue com
             <code>--sem-historico</code> e apague tudo com <code>/historico limpar</code>.
+          </li>
+          <li>
+            O nome ou contato que você informar para assinar o PDF do cliente, guardado para a
+            próxima vez no arquivo <code>assinatura.txt</code>, ao lado do histórico.
           </li>
           <li>
             Os relatórios que você pedir (HTML, PDF, JSON ou SARIF), no lugar que você escolher.

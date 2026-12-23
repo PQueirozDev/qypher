@@ -9,6 +9,7 @@ pub mod lab;
 pub mod page;
 pub mod passive;
 pub mod probes;
+pub mod quality;
 pub mod software;
 mod tech;
 mod throttle;
@@ -811,6 +812,9 @@ async fn deep_checks(
                 let findings = page::analyze(&body, url);
                 tech::remember(scan, tech::from_html(&body));
                 tech::remember(scan, tech::from_scripts(&body, url));
+                // Melhorias de qualidade: fora de `findings` para não mudar o resultado da
+                // verificação de segurança da página.
+                quality::record_home(scan, &body, url, complete);
                 scripts = page::same_origin_scripts(&body, url);
                 external_scripts = page::external_script_hosts(&body, url);
                 redirects = page::redirect_candidates(&body, url);

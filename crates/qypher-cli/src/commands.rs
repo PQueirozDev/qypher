@@ -28,6 +28,7 @@ pub fn scope_label(config: &ScanConfig) -> String {
 
 pub fn mode_label(config: &ScanConfig) -> &'static str {
     match (config.discovery, config.active_checks) {
+        (true, true) if config.allow_osv => "completa",
         (true, true) => "profunda + testes ativos",
         (true, false) => "profunda",
         _ => "rápida",
@@ -87,7 +88,10 @@ pub fn when(timestamp: &str) -> String {
 }
 
 pub fn view(args: ViewArgs) -> Result<i32, String> {
-    for path in [&args.html, &args.pdf, &args.sarif].into_iter().flatten() {
+    for path in [&args.html, &args.pdf, &args.sarif, &args.client]
+        .into_iter()
+        .flatten()
+    {
         crate::ensure_absent(path)?;
     }
     let (project, mut scan, redacted) = load_report(&args.path)?;
@@ -104,6 +108,10 @@ pub fn view(args: ViewArgs) -> Result<i32, String> {
     }
     if let Some(path) = &args.sarif {
         headless::save_new(path, &scanner_report::sarif(&report)?)?;
+        reports.push(path.display().to_string());
+    }
+    if let Some(path) = &args.client {
+        crate::client::save(&project, &scan, path, args.by.as_deref())?;
         reports.push(path.display().to_string());
     }
     let style = Style::for_stream(Stream::Out);

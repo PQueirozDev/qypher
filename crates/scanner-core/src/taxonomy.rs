@@ -142,6 +142,12 @@ pub fn taxonomy(detector_id: &str) -> Option<Taxonomy> {
     }
 }
 
+/// Melhoria de qualidade (busca, celular, acessibilidade, links): não é falha de segurança
+/// e não entra no índice de postura.
+pub fn is_quality(detector_id: &str) -> bool {
+    detector_id.starts_with("quality.")
+}
+
 /// Categoria do achado, usada para agrupar no relatório e no terminal.
 pub fn category(detector_id: &str) -> &'static str {
     let id = detector_id;
@@ -160,6 +166,7 @@ pub fn category(detector_id: &str) -> &'static str {
         "active.open-redirect" => "Redirecionamento",
         "active.graphql-introspection" | "exposure.swagger-ui" | "exposure.graphiql" => "API",
         _ if is_api_spec(id) => "API",
+        _ if is_quality(id) => "Qualidade",
         _ if id.starts_with("injection.") => "Injeção",
         _ if id.starts_with("xss.") => "XSS",
         _ if id.starts_with("api.") => "API",
@@ -219,6 +226,7 @@ pub fn explanation(detector_id: &str) -> &'static str {
         "E-mail" => "Sem SPF e DMARC corretos, outras pessoas conseguem enviar e-mails que parecem vir do seu domínio.",
         "Back-end" => "Regras de acesso fracas no back-end deixam qualquer pessoa ler ou gravar dados direto na API, sem passar pelo site.",
         "Infraestrutura" => "A borda (CDN/WAF) protege a aplicação só enquanto o tráfego passa por ela; se a origem for alcançável direto ou o DNS expuser o endereço antigo, a proteção é contornada.",
+        "Qualidade" => "Não é uma falha de segurança: afeta como o site aparece na busca, funciona no celular ou atende quem usa leitor de tela.",
         "Exposição" => "Arquivos internos acessíveis pela web costumam conter código, configuração ou credenciais que não deveriam ser públicos.",
         _ => "",
     }

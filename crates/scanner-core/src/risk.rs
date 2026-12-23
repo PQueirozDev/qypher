@@ -39,7 +39,11 @@ fn weight(severity: &Severity) -> u32 {
 pub fn risk(findings: &[Finding]) -> RiskSummary {
     // Um mesmo detector pode disparar em vários saltos de redirecionamento; conta uma vez.
     let mut worst: BTreeMap<&str, &Severity> = BTreeMap::new();
-    for f in findings.iter().filter(|f| f.status.counts()) {
+    // Melhorias de qualidade não são risco: ficam fora da nota e das contagens.
+    for f in findings
+        .iter()
+        .filter(|f| f.status.counts() && !crate::taxonomy::is_quality(&f.detector_id))
+    {
         let entry = worst.entry(f.detector_id.as_str()).or_insert(&f.severity);
         if weight(&f.severity) > weight(entry) {
             *entry = &f.severity;
@@ -141,6 +145,12 @@ mod tests {
             finding("headers.csp", Severity::Medium),
         ]);
         assert_eq!((r.score, r.medium, r.low), (88, 1, 0));
+    }
+
+    #[test]
+    fn quality_improvements_do_not_change_the_security_score() {
+        let r = risk(&[finding("quality.description", Severity::Unrated)]);
+        assert_eq!((r.score, r.info), (100, 0));
     }
 
     #[test]

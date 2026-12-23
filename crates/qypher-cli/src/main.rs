@@ -3,6 +3,7 @@
 //! ao mesmo tempo que o app.
 mod args;
 mod art;
+mod client;
 mod commands;
 mod completion;
 mod history;
@@ -122,7 +123,10 @@ async fn scan(args: ScanArgs) -> Result<i32, String> {
             "{host} é um endereço de rede local. Use --private se ele é seu e você quer auditá-lo."
         ));
     }
-    for path in [&args.html, &args.pdf, &args.sarif].into_iter().flatten() {
+    for path in [&args.html, &args.pdf, &args.sarif, &args.client]
+        .into_iter()
+        .flatten()
+    {
         ensure_absent(path)?;
     }
     if let Some(json) = args.json.as_deref().filter(|j| *j != "-") {
@@ -258,7 +262,7 @@ async fn scan(args: ScanArgs) -> Result<i32, String> {
     if let Some(path) = &args.html {
         headless::save_new(path, &scanner_report::html(&report))?;
         reports.push(path.display().to_string());
-        *repl::LAST_HTML.lock().unwrap() = Some(path.clone());
+        *repl::LAST_REPORT.lock().unwrap() = Some(path.clone());
     }
     if let Some(path) = &args.pdf {
         headless::save_new(path, &scanner_report::pdf(&report)?)?;
@@ -267,6 +271,16 @@ async fn scan(args: ScanArgs) -> Result<i32, String> {
     if let Some(path) = &args.sarif {
         headless::save_new(path, &scanner_report::sarif(&report)?)?;
         reports.push(path.display().to_string());
+    }
+    if let Some(path) = &args.client {
+        if result.status == ScanStatus::Completed {
+            client::save(&project, &result, path, args.by.as_deref())?;
+            reports.push(path.display().to_string());
+        } else {
+            eprintln!(
+                "qypher: a auditoria não terminou, então o PDF para o cliente não foi gerado."
+            );
+        }
     }
     *repl::LAST.lock().unwrap() = Some(repl::Last {
         project: project.clone(),
@@ -325,6 +339,19 @@ async fn scan(args: ScanArgs) -> Result<i32, String> {
             print!("{}", ui::summary_with(&style, &result, &context));
         }
     }
+    // Pergunta só num terminal; fora dele, `--cliente` gera sem perguntar.
+    if args.offer_client
+        && args.client.is_none()
+        && !args.quiet
+        && !stdout_json
+        && result.status == ScanStatus::Completed
+        && ui::confirm("Gerar o PDF para enviar ao cliente?")
+    {
+        match client::ask_and_save(&project, &result, None, args.by.as_deref()) {
+            Ok(path) => eprintln!("PDF do cliente salvo em {}", client::shown(&path)),
+            Err(e) => eprintln!("qypher: {e}"),
+        }
+    }
     Ok(match result.status {
         ScanStatus::Cancelled => EXIT_CANCELLED,
         ScanStatus::Completed if fails(&result, args.fail_on.unwrap_or(FailOn::High)) => {
@@ -361,12 +388,14 @@ fn tips(args: &ScanArgs, scan: &Scan) -> Vec<String> {
     if !args.deep {
         tips.push(if interactive {
             format!(
-                "Varredura rápida. Para arquivos expostos, bundles e source maps: /profunda {}",
+                "Varredura rápida. Para a auditoria completa: /auditar {}",
                 scan.config.url
             )
         } else {
-            "Varredura rápida. Para procurar arquivos expostos, bundles e source maps: --deep"
-                .into()
+            format!(
+                "Varredura rápida. Para a auditoria completa: qypher auditar {}",
+                scan.config.url
+            )
         });
     }
     if !scan.findings.is_empty() && args.html.is_none() {

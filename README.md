@@ -49,19 +49,38 @@ Abra o terminal em qualquer pasta e digite:
 qypher
 ```
 
-Para executar tudo em uma única chamada, use `derrube` (o nome é um atalho de auditoria, não um ataque):
+Para a auditoria completa de um site em uma única chamada:
 
 ```powershell
-qypher derrube https://meu-site.com
+qypher auditar meu-site.com
 ```
 
-Esse atalho ativa a varredura profunda e os testes ativos já existentes, mantendo a confirmação de autorização, o escopo, os limites de requisições e as proteções de rede. Ele não tenta derrubar o serviço, não faz flood/DDoS, não força login e não extrai dados. Também aceita as opções de relatório (`--html`, `--json`, `--pdf`, `--sarif`) e de escopo (`--path`).
+Ela procura arquivos expostos e chaves vazadas, confere a segurança do servidor, dos cookies e do e-mail, faz os testes ativos, consulta falhas conhecidas das bibliotecas (OSV) e aponta melhorias de busca, celular e acessibilidade, em até 250 requisições. No fim, pergunta se você quer o **PDF para o cliente**.
+
+### PDF para o cliente
+
+Explica em linguagem comum o que precisa melhorar, em ordem de prioridade, com o que já está bom e os próximos passos. Problemas com a mesma causa viram um item só, e cada item traz uma linha técnica para quem vai corrigir. Chaves saem mascaradas.
+
+```powershell
+qypher auditar meu-site.com --cliente auditoria.pdf --por "Seu nome ou empresa"
+qypher view relatorio.json --cliente auditoria.pdf      # de um relatório salvo
+```
+
+Na sessão interativa, `/cliente` gera o PDF da última auditoria e lembra a sua assinatura. Diferente dos outros relatórios, ele mostra o endereço do site. O `--pdf` continua sendo o relatório técnico.
+
+### Atalho `derrube`
+
+`qypher derrube https://meu-site.com` liga a varredura profunda e os testes ativos, sem o OSV (o nome é um atalho de auditoria, não um ataque). Ele mantém a confirmação de autorização, o escopo, os limites de requisições e as proteções de rede. Não tenta derrubar o serviço, não faz flood/DDoS, não força login e não extrai dados. Também aceita as opções de relatório (`--html`, `--json`, `--pdf`, `--sarif`) e de escopo (`--path`).
+
+### Sessão interativa
 
 Cole o endereço do site e confirme que você tem autorização para auditá-lo. Os comandos começam com `/`, e a lista aparece enquanto você digita (↑↓ escolhe, Tab completa):
 
 | Comando | O que faz |
 |---|---|
 | `meusite.com.br` | auditoria rápida: página e cabeçalhos (5 requisições) |
+| `/auditar meusite.com.br` | auditoria completa; no fim, oferece o PDF para o cliente |
+| `/cliente` | PDF da última auditoria para enviar ao cliente |
 | `/profunda meusite.com.br` | arquivos expostos, segredos em bundles JS e source maps (até 200 requisições) |
 | `/achados`, `/detalhe 3` | lista os achados e explica um deles: evidência, impacto e correção |
 | `/prompt claude` | copia um prompt de correção para colar no seu assistente de código (ou `codex`) |
@@ -76,6 +95,7 @@ O `/prompt` só copia texto: o Qypher não envia nada a nenhuma IA. Você cola o
 ### Sem a sessão interativa
 
 ```powershell
+qypher auditar meu-site.com --authorized --cliente auditoria.pdf        # completa, com PDF do cliente
 qypher scan https://meu-site.com --authorized                          # rápida
 qypher scan https://meu-site.com --authorized --deep --html relatorio.html
 qypher scan https://meu-site.com --authorized --deep --allow-host abcdefghijklmnopqrst.supabase.co
@@ -89,7 +109,7 @@ qypher doctor                                                           # PATH, 
 qypher help
 ```
 
-Os comandos também aceitam nomes em português: `auditar`, `codigo`, `ver`, `comparar`, `historico`, `diagnostico`, `ajuda`, e as opções também (`--autorizado`, `--profundo`, `--ativo`, `--permitir-host`).
+Os comandos também aceitam nomes em português: `codigo`, `ver`, `comparar`, `historico`, `diagnostico`, `ajuda`, e as opções também (`--autorizado`, `--profundo`, `--ativo`, `--permitir-host`).
 
 - Sem `--authorized`, o terminal pergunta; fora de um terminal (CI), recusa.
 - `--deep` usa até 200 requisições (teto de 250 com `--max-requests`). Com respostas 429, o Qypher respeita o `Retry-After` e reduz o ritmo.
@@ -105,13 +125,14 @@ Os comandos também aceitam nomes em português: `auditar`, `codigo`, `ver`, `co
 A análise é feita sobre a resposta real do site, dentro do escopo autorizado: sem força bruta, sem exploração destrutiva e sem resultados simulados.
 
 - **Exposição:** `.git`, `.env` e variantes (`.env.local`, `.env.production`…), backups (`www.zip`, `<site>.zip`, `backup.sql.gz`), bancos SQLite, `appsettings.json`, `application.yml`, `terraform.tfstate`, chave de service account, kubeconfig, credenciais (AWS, npm, SSH), `.htpasswd`, painéis de debug (Actuator, Ignition, Horizon, métricas) e logs acessíveis. Páginas que respondem 200 para qualquer caminho (SPA) não viram falso positivo. O conteúdo vazado aparece **mascarado**, para você avisar o responsável sem que o segredo inteiro fique guardado.
-- **Segredos no front-end:** chaves de mais de 30 provedores (Stripe, Supabase `service_role`, OpenAI, Anthropic, GitHub, Slack, SendGrid, Google, AWS…) no HTML, em até 15 bundles JavaScript (incluindo os carregados sob demanda) e nos source maps.
+- **Segredos no front-end:** chaves de mais de 30 provedores (Stripe, Mercado Pago, Asaas, Supabase `service_role`, OpenAI, Anthropic, Groq, Resend, GitHub, Slack, SendGrid, Google, AWS…) no HTML, em até 15 bundles JavaScript (incluindo os carregados sob demanda) e nos source maps.
 - **Supabase e Firebase:** detecta o projeto usado pelo site e, **só com sua autorização para aquele host**, testa como visitante anônimo e só com leitura se há tabelas legíveis sem login, buckets listáveis, cadastro sem confirmação, Realtime Database aberto ou Storage listável. Guarda só nomes de tabela e contagens, nunca os dados.
 - **HTTP/TLS:** HTTPS, certificado inválido (expirado, autoassinado ou de outro nome), validade, versões de TLS obsoletas, HSTS e software de servidor sem suporte.
 - **Cabeçalhos:** CSP, HSTS, clickjacking, cookies sem atributos seguros, CORS permissivo (quando a resposta cria sessão) e divulgação de versões.
 - **Riscos para quem visita o site:** bibliotecas JavaScript vulneráveis, scripts de CDNs comprometidos (polyfill.io e afins), scripts de domínios que não existem mais (qualquer um poderia registrá-los), mineradores de criptomoeda, formulário de senha que envia para outro domínio, conteúdo misto e rastreadores carregados antes do consentimento (LGPD).
 - **Riscos para o dono do site:** SPF e DMARC ausentes ou frouxos, que deixam golpistas mandarem e-mail em nome do domínio (boleto falso, troca de PIX), consultados só no DNS; redirecionamento aberto nos testes ativos.
 - **Vazamento de informação:** erros detalhados (SQL, rastro de pilha), `X-Debug-Token`, hosts internos em cabeçalhos e comentários HTML com senhas ou endereços internos.
+- **Melhorias do site** (fora do índice de segurança): título, descrição, prévia no WhatsApp, `noindex` esquecido, adaptação para celular, idioma, imagens sem descrição, links internos quebrados e servidor lento. Vale o HTML que o servidor envia, sem executar JavaScript.
 - **Testes ativos não destrutivos** (`--active`): reflexão de origem no CORS, métodos HTTP anunciados, TRACE, introspecção GraphQL e sondas limitadas de SQLi/XSS em até dois parâmetros GET não sensíveis já descobertos. SQLi envia apenas uma aspa isolada e procura mensagens de erro; XSS usa um marcador HTML customizado inerte, sem JavaScript. Esses sinais não comprovam exploração e exigem validação manual. O Qypher também observa cabeçalhos de CDN/WAF/rate limit e reduz o ritmo ao receber HTTP 429; não executa carga, flood ou DDoS.
 - **Código local** (`qypher source`): padrões perigosos, segredos no repositório e no que o build entrega ao navegador (`dist/`, `build/`, `out/`, `.next/static/`) e inventário de dependências com consulta OSV opcional, sem executar o código.
 
@@ -132,7 +153,7 @@ O JSON no stdout sai em ASCII (acentos como `ç`), então `ConvertFrom-Json` fun
 
 ## Segurança e privacidade
 
-- **Local:** tudo roda no seu computador. Sem conta, sem telemetria e sem IA. As únicas conexões são com o site que você mandou auditar, com o DNS do sistema (SPF, DMARC e domínios de scripts) e, só com `--allow-host`, com o Supabase/Firebase do próprio site e, só com `--allow-osv`, com a api.osv.dev (nome e versão de bibliotecas). Uma vez por dia, no terminal, lê no GitHub o nome da última versão para avisar de atualização.
+- **Local:** tudo roda no seu computador. Sem conta, sem telemetria e sem IA. As únicas conexões são com o site que você mandou auditar, com o DNS do sistema (SPF, DMARC e domínios de scripts) e, só com `--allow-host`, com o Supabase/Firebase do próprio site e, só no `auditar` ou com `--allow-osv`, com a api.osv.dev (nome e versão de bibliotecas). Uma vez por dia, no terminal, lê no GitHub o nome da última versão para avisar de atualização.
 - **Somente com autorização:** cada auditoria exige a confirmação de que você pode testar o alvo, e o escopo fica preso à origem e ao prefixo informados.
 - **Fronteira de rede:** DNS validado a cada salto, bloqueio de metadados de nuvem e faixas reservadas, sem seguir variáveis de proxy. Rede local só com `--private`. Redirecionamento para outra origem exige nova autorização (exceto o canônico `http→https`/`www`).
 - **Sem exploração destrutiva:** só leitura e testes não destrutivos. O teste de redirecionamento aberto usa um domínio que nunca existe (`.invalid`).

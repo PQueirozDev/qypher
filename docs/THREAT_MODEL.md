@@ -7,6 +7,7 @@ O Qypher é distribuído só como o CLI `qypher`; menções a Tauri, WebView, IP
 - **Saída do alvo no terminal:** textos vindos do site (títulos, cabeçalhos, evidências) têm sequências de controle removidas antes de serem impressos, para que um site não injete comandos ANSI no terminal de quem audita.
 - **Instalação:** `install.ps1` e `install.sh` baixam só de `github.com/PQueirozDev/qypher/releases` por HTTPS, conferem o SHA-256 publicado junto e não pedem administrador. Quem controla a conta do GitHub ou o domínio do site controla o que é instalado; os executáveis ainda não são assinados.
 - **CI:** fora de um terminal o CLI não pergunta nada, recusa auditar sem `--authorized` e não grava histórico.
+- **PDF do cliente:** é feito para sair da máquina e mostra o endereço do site auditado. Não leva query string, amostra de conteúdo nem valor de segredo (só tipo, prefixo e tamanho), e só é gerado de auditoria concluída. Quem recebe vê as falhas ainda abertas: envie só ao responsável pelo site. A assinatura fica em `assinatura.txt` na pasta de dados, sem criptografia.
 - **Prompt de correção:** `/prompt` só copia texto para a área de transferência; nada é enviado a serviços de IA.
 
 ## Evolução atual
@@ -42,7 +43,7 @@ Ativos: máquina do auditor, banco local, histórico e relatórios. O frontend e
 
 - **Rastreamento:** só na varredura profunda, só na origem e no prefixo autorizados, profundidade 2, até 20 páginas e no máximo uma fração do orçamento. URLs com query string não são buscadas; links com palavras de mudança de estado (logout, excluir, cancelar, comprar…) e arquivos estáticos são ignorados. Formulários são descritos, nunca enviados, e valores de campo não são guardados.
 - **APIs:** a especificação é lida com limite de 2 MiB. Rotas são testadas só com GET, sem credenciais, sem parâmetros de caminho e no máximo 8; respostas viram contagens e nomes de chave, nunca valores. Não há troca de IDs nem tentativa de contornar controle de acesso.
-- **OSV:** desligado por padrão. Com `--allow-osv`, sai só nome e versão de bibliotecas; DNS fixado e validado, timeouts e limite de 4 MiB, como no gate de código.
+- **OSV:** desligado por padrão no `scan`. No `auditar` ou com `--allow-osv`, sai só nome e versão de bibliotecas; DNS fixado e validado, timeouts e limite de 4 MiB, como no gate de código.
 - **Autorização:** a declaração (opção ou confirmação), o momento e o escopo vão para o relatório e para `autorizacoes.jsonl`; o registro não libera auditorias futuras. A redação oculta escopo e hosts externos.
 - **Triagem:** `triagem.json` guarda só prefixos de ID e a situação.
 - **Sondas de injeção (SQLi/XSS):** somente até dois parâmetros GET não sensíveis já presentes no inventário. SQLi usa uma aspa isolada e só procura assinaturas de erro; XSS usa um marcador de elemento HTML customizado sem script, evento ou URL executável. Não há POST de formulário, brute force, bypass de autenticação, exploração de stored XSS, time-delay, UNION, leitura/alteração de dados ou execução de JavaScript. Achados são sinais tentativos e exigem validação manual em homologação.

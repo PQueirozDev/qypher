@@ -157,7 +157,7 @@ const ANY: usize = 512;
 const GENERIC: &str = "secrets.possible-credential";
 
 /// Prefixos mais específicos primeiro (`sk-ant-` antes de `sk-`).
-fn rules() -> [Rule; 33] {
+fn rules() -> [Rule; 44] {
     use Severity::{High, Medium};
     [
         rule(
@@ -368,6 +368,105 @@ fn rules() -> [Rule; 33] {
             High,
         ),
         rule(
+            "sk-or-v1-",
+            (64, 64),
+            hex,
+            3.0,
+            "chave de API OpenRouter",
+            "leaks.ai-api-key",
+            High,
+        ),
+        rule(
+            "gsk_",
+            (52, 52),
+            alnum,
+            3.5,
+            "chave de API Groq",
+            "leaks.ai-api-key",
+            High,
+        ),
+        rule(
+            "xai-",
+            (80, 80),
+            token,
+            3.5,
+            "chave de API xAI",
+            "leaks.ai-api-key",
+            High,
+        ),
+        rule(
+            "r8_",
+            (37, 37),
+            token,
+            3.5,
+            "token Replicate",
+            "leaks.ai-api-key",
+            High,
+        ),
+        rule(
+            "re_",
+            (33, 33),
+            token,
+            3.5,
+            "chave de API Resend",
+            "leaks.email-api-key",
+            High,
+        ),
+        rule(
+            "xkeysib-",
+            (81, 81),
+            token,
+            3.0,
+            "chave de API Brevo",
+            "leaks.email-api-key",
+            High,
+        ),
+        rule(
+            "lin_api_",
+            (40, 40),
+            alnum,
+            3.0,
+            "chave de API Linear",
+            GENERIC,
+            High,
+        ),
+        rule(
+            "ntn_",
+            (46, 46),
+            alnum,
+            3.5,
+            "token de integração Notion",
+            GENERIC,
+            High,
+        ),
+        rule(
+            "APP_USR-",
+            (50, 100),
+            token,
+            3.0,
+            "access token do Mercado Pago (produção)",
+            "leaks.payment-key",
+            High,
+        ),
+        rule(
+            "aact_prod_",
+            (40, ANY),
+            token,
+            3.0,
+            "chave de API Asaas (produção)",
+            "leaks.payment-key",
+            High,
+        ),
+        rule(
+            "aact_hmlg_",
+            (40, ANY),
+            token,
+            3.0,
+            "chave de API Asaas (homologação)",
+            "leaks.payment-key",
+            Medium,
+        ),
+        rule(
             "shpat_",
             (32, 32),
             hex,
@@ -460,6 +559,19 @@ fn rules() -> [Rule; 33] {
     ]
 }
 
+/// Access token do Mercado Pago: `<app>-<data>-<32 hex>-<conta>`. A Public Key usa o mesmo
+/// prefixo com um UUID e é feita para ficar no navegador, então não conta.
+fn mercado_pago_access_token(body: &str) -> bool {
+    let digits = |s: &str, min: usize| s.len() >= min && s.bytes().all(|b| b.is_ascii_digit());
+    let parts: Vec<&str> = body.split('-').collect();
+    parts.len() == 4
+        && digits(parts[0], 10)
+        && digits(parts[1], 6)
+        && parts[2].len() >= 32
+        && parts[2].bytes().take(32).all(hex)
+        && digits(parts[3], 4)
+}
+
 fn masked(prefix: &str, total: usize) -> String {
     format!("{prefix}…({total} caracteres)")
 }
@@ -485,6 +597,16 @@ pub fn classify(word: &str) -> Option<SecretMatch> {
             if parts.len() != 2 || parts[0].len() != 22 || parts[1].len() != 43 {
                 continue;
             }
+        }
+        if r.prefix == "re_" {
+            // re_<8>_<24>, o formato do Resend: sem ele, nomes minificados virariam achado.
+            let parts: Vec<&str> = body.split('_').collect();
+            if parts.len() != 2 || parts[0].len() != 8 || !parts[1].bytes().all(alnum) {
+                continue;
+            }
+        }
+        if r.prefix == "APP_USR-" && !mercado_pago_access_token(body) {
+            continue;
         }
         if r.prefix == "eyJ" && jwt_role(word).as_deref() != Some("service_role") {
             continue;
@@ -948,6 +1070,53 @@ mod tests {
                 !found[0].masked.contains(&secret[secret.len() - 8..]),
                 "{secret}"
             );
+        }
+    }
+
+    #[test]
+    fn payment_ai_and_email_keys_are_recognised_without_flagging_public_ones() {
+        let hex64 = "3f9a1c7e5b2d8a4f6c0e9b1d7a3f5c8e2b4d6a1c3f9a1c7e5b2d8a4f6c0e9b1d";
+        let mixed =
+            "Q8r2T5y7U1i3O9p4A6s8D2f5G7h1J3k5L7z9X1c3V5b7N9m1Q8r2T5y7U1i3O9p4A6s8D2f5G7h1J3k5L7z9";
+        let mercado_pago = format!("APP_USR-1234567890123456-010203-{}-123456789", &hex64[..32]);
+        for (secret, label) in [
+            (format!("sk-or-v1-{hex64}"), "chave de API OpenRouter"),
+            (format!("gsk_{}", &mixed[..52]), "chave de API Groq"),
+            (format!("xai-{}", &mixed[..80]), "chave de API xAI"),
+            (format!("r8_{}", &mixed[..37]), "token Replicate"),
+            (
+                format!("re_{}_{}", &mixed[..8], &mixed[8..32]),
+                "chave de API Resend",
+            ),
+            (
+                format!("xkeysib-{hex64}-{}", &mixed[..16]),
+                "chave de API Brevo",
+            ),
+            (format!("lin_api_{}", &mixed[..40]), "chave de API Linear"),
+            (
+                format!("ntn_12345678901{}", &mixed[..35]),
+                "token de integração Notion",
+            ),
+            (mercado_pago, "access token do Mercado Pago (produção)"),
+            (
+                format!("$aact_prod_{}::outro", &mixed[..64]),
+                "chave de API Asaas (produção)",
+            ),
+            (
+                format!("$aact_hmlg_{}::outro", &mixed[..64]),
+                "chave de API Asaas (homologação)",
+            ),
+        ] {
+            assert_eq!(kinds(&format!("const k=\"{secret}\";")), vec![label]);
+            assert!(!format!("{:?}", scan_text(&secret)).contains(&secret[secret.len() - 8..]));
+        }
+        // Public Key do Mercado Pago (UUID) e nomes de código com prefixo curto: nada.
+        for text in [
+            "APP_USR-3f9a1c7e-5b2d-8a4f-6c0e-9b1d7a3f5c8e",
+            "re_render_component_when_props_change",
+            "re_useCallbackWithDependencyArray12",
+        ] {
+            assert!(kinds(text).is_empty(), "{text}: {:?}", kinds(text));
         }
     }
 

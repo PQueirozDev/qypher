@@ -1,5 +1,13 @@
 # Changelog
 
+## Próxima versão
+
+- **`qypher auditar <site>` faz a auditoria completa:** varredura profunda, testes ativos e consulta ao OSV, em até 250 requisições. Antes era outro nome do `scan` rápido, que continua igual em `qypher scan`. A confirmação de autorização continua obrigatória. Na sessão, `/auditar` faz o mesmo (antes seguia o modo da sessão) e há `/modo completa`.
+- **PDF para o cliente:** no fim do `auditar`, com `--cliente <arquivo>` ou com `/cliente`. Explica em linguagem comum o que corrigir, em ordem de prioridade, o que já está bom e os próximos passos. `--por` ou a pergunta na sessão definem quem assina. Também sai de um relatório salvo, com `qypher view`.
+- **Melhorias do site:** título, descrição, prévia nas redes, `noindex` na página inicial, celular, idioma, título principal, imagens sem descrição, links internos quebrados e servidor lento. Aparecem como "Melhoria" e não mudam o índice de segurança.
+- **Mais chaves vazadas reconhecidas:** Mercado Pago (access token, sem confundir com a Public Key), Asaas, OpenRouter, Groq, xAI, Replicate, Resend, Brevo, Linear e Notion.
+- **`/abrir`** abre também o último PDF do cliente.
+
 ## 0.1.11
 
 - **`/atualizar` reabre sozinho:** na sessão interativa, depois de baixar, conferir e instalar a versão nova, o qypher reabre já atualizado, sem precisar fechar e abrir o terminal.
