@@ -104,6 +104,11 @@ const SLASH: &[Slash] = &[
         about: "Auditorias salvas neste computador; /historico 2 abre uma delas",
     },
     Slash {
+        name: "/rede",
+        usage: "",
+        about: "Inventário da rede local: aparelhos, fabricante e riscos (não altera nada)",
+    },
+    Slash {
         name: "/codigo",
         usage: "<pasta>",
         about: "Gate pré-deploy do código de uma pasta (só leitura)",
@@ -1027,6 +1032,7 @@ async fn execute(line: &str, session: &mut Session, style: &Style) -> bool {
                 ),
             }
         }
+        "/rede" | "/network" => run_argv([vec!["rede".to_string()], rest].concat()).await,
         "/codigo" | "/source" => {
             let mut argv = vec!["source".to_string()];
             argv.extend(if rest.is_empty() {
@@ -1515,7 +1521,8 @@ mod tests {
     fn slash_suggestions_complete_and_submit() {
         let s = session();
         let mut e = Editor::default();
-        for c in "/re".chars() {
+        // "/re" agora é ambíguo (/rede e /relatorio); "/rel" ainda identifica um só.
+        for c in "/rel".chars() {
             press(&mut e, &s, KeyCode::Char(c));
         }
         assert_eq!(e.suggestions().len(), 1);

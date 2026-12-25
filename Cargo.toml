@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/scanner-core", "crates/scanner-http", "crates/scanner-source", "crates/scanner-report", "crates/qypher-cli"]
+members = ["crates/scanner-core", "crates/scanner-http", "crates/scanner-source", "crates/scanner-report", "crates/scanner-net", "crates/qypher-cli"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.12"
+version = "0.1.13"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.88"

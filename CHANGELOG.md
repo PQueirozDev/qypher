@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13
+
+- **`qypher rede` (e `/rede` na sessão):** inventário da rede local. Descobre os aparelhos conectados, identifica cada um (fabricante pelo MAC via base OUI embarcada, tipo provável pelas portas) e lê os riscos — Telnet aberto, RDP/SMB expostos, aparelho desconhecido. Roda sem privilégio de administrador e **sem nenhuma técnica de ataque**: só uma varredura TCP comum (igual às sondas do `scan`) e a leitura da tabela ARP do próprio sistema. O Qypher nunca derruba, bloqueia ou falsifica nada na rede; para remover um aparelho, o relatório explica bloquear o MAC no painel do roteador. Exige a declaração de autorização, como as auditorias, e só roda na sua rede privada (RFC 1918). `--json` exporta o inventário; MAC administrado localmente é apontado como provável endereço de privacidade. Suposição: rede IPv4 /24.
+
 ## 0.1.12
 
 - **`qypher auditar <site>` faz a auditoria completa:** varredura profunda, testes ativos e consulta ao OSV, em até 250 requisições. Antes era outro nome do `scan` rápido, que continua igual em `qypher scan`. A confirmação de autorização continua obrigatória. Na sessão, `/auditar` faz o mesmo (antes seguia o modo da sessão) e há `/modo completa`.

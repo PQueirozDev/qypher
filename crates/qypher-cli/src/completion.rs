@@ -12,6 +12,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("scan", "Auditoria rápida, ou só com as partes escolhidas"),
     ("source", "Gate pré-deploy do código local (leitura apenas)"),
+    (
+        "rede",
+        "Inventário da rede local: aparelhos, fabricante e riscos",
+    ),
     ("view", "Mostra ou converte um relatório JSON salvo"),
     (
         "diff",
@@ -110,6 +114,16 @@ pub const SOURCE_FLAGS: &[(&str, bool, &str)] = &[
     ("--quiet", false, "Sem progresso nem resumo"),
 ];
 
+pub const REDE_FLAGS: &[(&str, bool, &str)] = &[
+    (
+        "--authorized",
+        false,
+        "Confirma que você tem autorização nesta rede local",
+    ),
+    ("--json", true, "Inventário em JSON (- escreve no stdout)"),
+    ("--quiet", false, "Sem o texto do inventário"),
+];
+
 pub const VIEW_FLAGS: &[(&str, bool, &str)] = &[
     ("--html", true, "Converte para HTML"),
     ("--pdf", true, "Converte para PDF técnico"),
@@ -172,6 +186,7 @@ pub fn powershell() -> String {
     let valued = SCAN_FLAGS
         .iter()
         .chain(SOURCE_FLAGS)
+        .chain(REDE_FLAGS)
         .chain(VIEW_FLAGS)
         .chain(DIFF_FLAGS)
         .chain(PROMPT_FLAGS)
@@ -198,6 +213,9 @@ Register-ArgumentCompleter -Native -CommandName 'qypher', 'qypher.exe' -ScriptBl
         }}
         'source' = [ordered]@{{
 {source}
+        }}
+        'rede' = [ordered]@{{
+{rede}
         }}
         'view' = [ordered]@{{
 {view}
@@ -267,6 +285,7 @@ Register-ArgumentCompleter -Native -CommandName 'qypher', 'qypher.exe' -ScriptBl
 "#,
         scan = flags(SCAN_FLAGS),
         source = flags(SOURCE_FLAGS),
+        rede = flags(REDE_FLAGS),
         view = flags(VIEW_FLAGS),
         diff = flags(DIFF_FLAGS),
         history = flags(HISTORY_FLAGS),
@@ -316,6 +335,7 @@ mod tests {
         accepts("scan", &["https://a.com"], SCAN_FLAGS);
         accepts("auditar", &["a.com"], SCAN_FLAGS);
         accepts("source", &["."], SOURCE_FLAGS);
+        accepts("rede", &[], REDE_FLAGS);
         accepts("view", &["a.json"], VIEW_FLAGS);
         accepts("diff", &["a.json", "b.json"], DIFF_FLAGS);
         for (command, _) in COMMANDS {

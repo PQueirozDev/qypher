@@ -12,6 +12,8 @@ Uso:
   qypher scan <URL> [opções]       Auditoria rápida, ou só com as partes que você escolher
   qypher derrube <URL> [opções]    Atalho: auditoria profunda + testes ativos não destrutivos
   qypher source <PASTA> [opções]   Gate pré-deploy do código local (leitura apenas)
+  qypher rede [opções]             Inventário da rede local: aparelhos, fabricante e riscos
+                                   (somente com autorização; não altera nada na rede)
   qypher view <RELATÓRIO.json>     Mostra um relatório salvo; --html/--pdf/--cliente/--sarif convertem
   qypher diff <ANTES.json> <DEPOIS.json>
                                    O que é novo, resolvido e ainda presente (--json <ARQ|->)
@@ -26,7 +28,7 @@ Uso:
   qypher version                   Versão do motor
   qypher help                      Esta ajuda
 
-Em português: codigo, ver, comparar, historico, atualizar, diagnostico, ajuda.
+Em português: codigo, rede, ver, comparar, historico, atualizar, diagnostico, ajuda.
 O comando derrube NÃO derruba o alvo: reúne verificações profundas e sondas seguras.
 Aviso de versão nova: uma consulta por dia ao GitHub; QYPHER_NO_UPDATE_CHECK=1 desliga.
 
@@ -72,6 +74,15 @@ Opções de `auditar` e `scan`:
                                  Sai com código 2 se houver achado nesse nível ou acima
                                  (padrão: high).
   --quiet, -q                    Sem progresso nem resumo (só erros e relatórios).
+
+Opções de `rede`:
+  --authorized, --autorizado     Confirma que você tem autorização nesta rede local.
+                                 Sem ela, o terminal pergunta; fora de um terminal (CI), recusa.
+  --json <ARQUIVO|->             Inventário em JSON (`-` escreve no stdout).
+  --quiet, -q                    Sem o texto do inventário (útil com --json).
+O inventário só roda na sua rede privada (192.168.x, 10.x, 172.16–31.x). Ele descobre e
+identifica os aparelhos por varredura TCP comum e pela tabela ARP do sistema; não derruba,
+bloqueia nem falsifica nada. Para remover um aparelho, bloqueie o MAC dele no seu roteador.
 
 Opções de `source`:
   --authorized, --autorizado     Confirma permissão para analisar a pasta.
@@ -147,6 +158,13 @@ pub struct SourceArgs {
 }
 
 #[derive(Debug, Default)]
+pub struct RedeArgs {
+    pub authorized: bool,
+    pub json: Option<String>,
+    pub quiet: bool,
+}
+
+#[derive(Debug, Default)]
 pub struct ViewArgs {
     pub path: PathBuf,
     pub html: Option<PathBuf>,
@@ -183,6 +201,8 @@ pub struct DiffArgs {
 pub enum Command {
     Scan(ScanArgs),
     Source(SourceArgs),
+    /// Inventário da rede local: descobre e identifica os aparelhos conectados.
+    Rede(RedeArgs),
     View(ViewArgs),
     Diff(DiffArgs),
     History(HistoryArgs),
@@ -236,6 +256,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         "auditar" | "audit" => parse_audit(args).map(Command::Scan),
         "derrube" => parse_derrube(args).map(Command::Scan),
         "source" | "codigo" | "código" => parse_source(args).map(Command::Source),
+        "rede" | "network" => parse_rede(args).map(Command::Rede),
         "view" | "ver" => parse_view(args).map(Command::View),
         "diff" | "comparar" => parse_diff(args).map(Command::Diff),
         "history" | "historico" | "histórico" => parse_history(args).map(Command::History),
@@ -398,6 +419,27 @@ fn parse_web(mut args: impl Iterator<Item = String>, offer: bool) -> Result<Scan
         .any(|(i, a)| named[..i].iter().any(|b| a == b))
     {
         return Err("Dois relatórios apontam para o mesmo arquivo.".into());
+    }
+    Ok(parsed)
+}
+
+fn parse_rede(mut args: impl Iterator<Item = String>) -> Result<RedeArgs, String> {
+    let mut parsed = RedeArgs::default();
+    while let Some(arg) = args.next() {
+        let flag = arg.as_str();
+        match flag {
+            "--authorized" | "--autorizado" => parsed.authorized = true,
+            "--quiet" | "-q" => parsed.quiet = true,
+            "--json" => set(&mut parsed.json, value(&mut args, flag)?, flag)?,
+            _ if flag.starts_with('-') && flag != "-" => {
+                return Err(format!("Opção desconhecida: {flag}. Use `qypher help`."))
+            }
+            other => {
+                return Err(format!(
+                    "Argumento a mais: {other}. `rede` não recebe alvo."
+                ))
+            }
+        }
     }
     Ok(parsed)
 }

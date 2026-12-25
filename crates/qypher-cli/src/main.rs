@@ -14,7 +14,7 @@ mod triage;
 mod ui;
 mod update;
 
-use args::{Command, FailOn, ScanArgs, SourceArgs};
+use args::{Command, FailOn, RedeArgs, ScanArgs, SourceArgs};
 use scanner_core::presets::{self, ScanMode, ScanOptions};
 use scanner_core::{parse_target, Project, Scan, ScanStatus, ENGINE_VERSION};
 use scanner_http::ScanCancellation;
@@ -456,6 +456,148 @@ async fn source(args: SourceArgs) -> Result<i32, String> {
     Ok(outcome.exit_code())
 }
 
+/// Inventário da rede local: descobre, identifica e lê os riscos dos aparelhos. Não altera a
+/// rede. Só roda na faixa privada; a autorização é pedida como nas auditorias.
+async fn rede(args: RedeArgs) -> Result<i32, String> {
+    if let Some(json) = args.json.as_deref().filter(|j| *j != "-") {
+        ensure_absent(Path::new(json))?;
+    }
+    authorize(args.authorized, "esta rede local")?;
+
+    let to_terminal = term::Stream::Out.is_terminal();
+    if !args.quiet && term::Stream::Err.is_terminal() {
+        let style = ui::Style::for_stream(term::Stream::Err);
+        eprintln!(
+            "{} Inventariando a rede local {}",
+            style.cyan(style.icons.logo),
+            style.dim("(varredura TCP, sem admin, não altera nada)…")
+        );
+    }
+
+    let result = scanner_net::scan(&scanner_net::ScanOptions::default())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut stdout_json = false;
+    if let Some(json) = &args.json {
+        let bytes = serde_json::to_vec_pretty(&result)
+            .map_err(|_| "Falha ao serializar o inventário.".to_string())?;
+        if json == "-" {
+            stdout_json = true;
+            write_stdout_json(&bytes)?;
+        } else {
+            headless::save_new(Path::new(json), &bytes)?;
+            if !args.quiet && to_terminal {
+                let style = ui::Style::for_stream(term::Stream::Out);
+                print!("{}", render_network(&style, &result));
+                println!("{} Inventário salvo em {json}", style.icons.ok);
+            }
+        }
+    }
+    if args.json.is_none() && !args.quiet {
+        let style = ui::Style::for_stream(term::Stream::Out);
+        print!("{}", render_network(&style, &result));
+    } else if stdout_json && !args.quiet && term::Stream::Err.is_terminal() {
+        let style = ui::Style::for_stream(term::Stream::Err);
+        eprint!("{}", render_network(&style, &result));
+    }
+    Ok(EXIT_OK)
+}
+
+/// Monta o texto do inventário: roteador primeiro, depois os demais por endereço.
+fn render_network(style: &ui::Style, scan: &scanner_net::NetworkScan) -> String {
+    use std::fmt::Write;
+    let icons = style.icons;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "\n{} Rede {} {} {} aparelho(s)",
+        style.cyan(icons.logo),
+        style.bold(&scan.subnet),
+        icons.bullet,
+        scan.devices.len()
+    );
+    let _ = writeln!(
+        out,
+        "{}\n",
+        style.dim(&format!(
+            "este computador: {} {} varredura em {}",
+            scan.local_ip,
+            icons.bullet,
+            ui::seconds(scan.elapsed)
+        ))
+    );
+
+    let mut devices: Vec<&scanner_net::Device> = scan.devices.iter().collect();
+    devices.sort_by_key(|d| (!d.is_gateway, d.ip.octets()));
+
+    let (mut high, mut medium) = (0usize, 0usize);
+    for d in &devices {
+        // O tipo já diz "roteador" no gateway; a etiqueta só marca o próprio computador.
+        let tag = if d.is_self {
+            style.dim(" (este computador)")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "{} {}  {}{}",
+            style.cyan(icons.bullet),
+            style.bold(&d.ip.to_string()),
+            d.kind.label(),
+            tag
+        );
+        let mac = d.mac.as_deref().unwrap_or("MAC desconhecido");
+        let vendor = match d.vendor.as_deref() {
+            Some(v) => v.to_string(),
+            None if d.mac.as_deref().is_some_and(scanner_net::is_random_mac) => {
+                "MAC administrado localmente (provável aleatório de privacidade)".to_string()
+            }
+            None => "fabricante não identificado".to_string(),
+        };
+        let _ = writeln!(out, "    {} {mac} {} {vendor}", icons.item, icons.bullet);
+        if !d.ports.is_empty() {
+            let names: Vec<String> = d
+                .ports
+                .iter()
+                .map(|p| format!("{} ({})", p.port, p.name))
+                .collect();
+            let _ = writeln!(out, "    {} portas: {}", icons.item, names.join(", "));
+        }
+        for r in &d.risks {
+            let marked = match r.level {
+                scanner_net::RiskLevel::High => {
+                    high += 1;
+                    style.red(&format!("{} {}", icons.fail, r.label))
+                }
+                scanner_net::RiskLevel::Medium => {
+                    medium += 1;
+                    style.yellow(&format!("{} {}", icons.warn, r.label))
+                }
+                scanner_net::RiskLevel::Info => style.dim(&format!("{} {}", icons.info, r.label)),
+            };
+            let _ = writeln!(out, "    {marked}");
+        }
+    }
+
+    let _ = writeln!(
+        out,
+        "\n{} {} aparelho(s) {} {} alerta(s) alto(s) {} {} médio(s)",
+        icons.bullet,
+        scan.devices.len(),
+        icons.bullet,
+        high,
+        icons.bullet,
+        medium
+    );
+    let _ = writeln!(
+        out,
+        "{} Para remover um aparelho da rede, bloqueie o MAC dele no painel do seu roteador.",
+        icons.tip
+    );
+    out
+}
+
 /// JSON no stdout em ASCII puro: `| ConvertFrom-Json` funciona em qualquer página de código.
 pub(crate) fn write_stdout_json(bytes: &[u8]) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
@@ -518,6 +660,7 @@ async fn run(command: Command) -> i32 {
         }
         Command::Scan(a) => scan(a).await.unwrap_or_else(report_error),
         Command::Source(a) => source(a).await.unwrap_or_else(report_error),
+        Command::Rede(a) => rede(a).await.unwrap_or_else(report_error),
         Command::View(a) => commands::view(a).unwrap_or_else(report_error),
         Command::Diff(a) => commands::diff(a).unwrap_or_else(report_error),
         Command::History(a) => commands::history(a).unwrap_or_else(report_error),

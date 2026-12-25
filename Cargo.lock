@@ -1476,13 +1476,14 @@ dependencies = [
 
 [[package]]
 name = "qypher-cli"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "crossterm",
  "reqwest",
  "scanner-core",
  "scanner-http",
+ "scanner-net",
  "scanner-report",
  "scanner-source",
  "serde_json",
@@ -1717,7 +1718,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "scanner-core"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "serde",
@@ -1730,7 +1731,7 @@ dependencies = [
 
 [[package]]
 name = "scanner-http"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "hickory-resolver",
@@ -1748,8 +1749,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "scanner-net"
+version = "0.1.13"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "scanner-report"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "lopdf",
  "scanner-core",
@@ -1759,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "scanner-source"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "cap-std",
  "chrono",

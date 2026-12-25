@@ -14,6 +14,7 @@ scanner-core = { path = "../scanner-core" }
 scanner-http = { path = "../scanner-http" }
 scanner-report = { path = "../scanner-report" }
 scanner-source = { path = "../scanner-source" }
+scanner-net = { path = "../scanner-net" }
 serde_json.workspace = true
 url.workspace = true
 uuid.workspace = true
